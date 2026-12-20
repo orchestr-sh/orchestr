@@ -5,6 +5,8 @@
 import type { StatefulGuard } from '@/Auth/Contracts/Guard';
 import type { PasswordBroker } from '@/Auth/Passwords/PasswordBroker';
 import type { BroadcastManager } from '@/Broadcasting/BroadcastManager';
+import type { CookieQueueingFactory } from '@/Cookie/Contracts/QueueingFactory';
+import type { Cookie, CookieSameSite } from '@/Cookie/Cookie';
 import type { Ensemble } from '@/Database/Ensemble/Ensemble';
 import type { EnsembleClass, Factory, FactoryState } from '@/Database/Factories/Factory';
 import type { Encrypter as EncrypterContract } from '@/Encryption/Contracts/Encrypter';
@@ -323,6 +325,60 @@ function requireEncrypter(): EncrypterContract {
   }
 
   return globalApp.make<EncrypterContract>('encrypter');
+}
+
+/**
+ * Access the cookie jar, or build a cookie directly.
+ * Laravel: cookie() / Cookie::queue()
+ *
+ * With no arguments the jar itself answers, so queueing reads like the
+ * framework's own code; a name builds the cookie the jar would queue, with
+ * the application's path/domain/secure/SameSite defaults applied.
+ *
+ *   cookie().queue('theme', 'dark', 60 * 24); // onto the next response
+ *   const invite = cookie('invite', 'abc', 60); // just the cookie
+ */
+export function cookie(): CookieQueueingFactory;
+export function cookie(
+  name: string,
+  value?: string | null,
+  minutes?: number,
+  path?: string | null,
+  domain?: string | null,
+  secure?: boolean | null,
+  httpOnly?: boolean,
+  raw?: boolean,
+  sameSite?: CookieSameSite | null
+): Cookie;
+export function cookie(
+  name?: string,
+  value?: string | null,
+  minutes?: number,
+  path?: string | null,
+  domain?: string | null,
+  secure?: boolean | null,
+  httpOnly?: boolean,
+  raw?: boolean,
+  sameSite?: CookieSameSite | null
+): Cookie | CookieQueueingFactory {
+  const jar = requireCookieJar();
+
+  if (name === undefined) {
+    return jar;
+  }
+
+  return jar.make(name, value ?? '', minutes ?? 0, path, domain, secure, httpOnly, raw, sameSite);
+}
+
+/**
+ * Resolve the application's cookie jar from the container
+ */
+function requireCookieJar(): CookieQueueingFactory {
+  if (!globalApp || !globalApp.bound('cookie')) {
+    throw new Error('Cookies are not available. Register the CookieServiceProvider first.');
+  }
+
+  return globalApp.make<CookieQueueingFactory>('cookie');
 }
 
 /**

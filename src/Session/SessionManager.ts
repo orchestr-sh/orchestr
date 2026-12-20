@@ -16,7 +16,7 @@
  * ```
  */
 
-import type { CookieOptions } from '@/Routing/Response';
+import type { CookieOptions } from '@/Cookie/Cookie';
 import type { Store } from '@/Session/Contracts/Store';
 import type { SessionStoreConfig } from '@/Session/Stores/BaseSessionStore';
 import { ArraySessionStore } from '@/Session/Stores/ArraySessionStore';

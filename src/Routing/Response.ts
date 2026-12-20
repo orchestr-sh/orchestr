@@ -1,5 +1,8 @@
 import { ServerResponse } from 'http';
+import type { CookieOptions } from '@/Cookie/Cookie';
 import type { ViewFactory } from '@/View/ViewFactory';
+import { Cookie } from '@/Cookie/Cookie';
+import { serializeCookies } from '@/Cookie/serialize';
 import { getGlobalApp } from '@/Support/helpers';
 
 // Lazily resolve the ViewFactory from the container at call time
@@ -24,7 +27,7 @@ export class Response {
   public finished: boolean = false;
   private statusCode: number = 200;
   private responseHeaders: Record<string, string> = {};
-  private cookies: Array<{ name: string; value: string; options: CookieOptions }> = [];
+  private cookies: Cookie[] = [];
   private beforeSendCallbacks: Array<() => void> = [];
 
   constructor(res: ServerResponse) {
@@ -70,11 +73,23 @@ export class Response {
   }
 
   /**
-   * Set a cookie on the response
+   * Set a cookie on the response, replacing one already set for the same
+   * name, path and domain so a cookie never appears twice
    * Laravel: response()->cookie('name', 'value')
+   *
+   * The jar's queued cookies arrive through the same door, which is what
+   * makes a queued cookie and a directly set one serialize identically.
    */
-  cookie(name: string, value: string, options: CookieOptions = {}): this {
-    this.cookies.push({ name, value, options });
+  cookie(cookie: Cookie): this;
+  cookie(name: string, value: string, options?: CookieOptions): this;
+  cookie(nameOrCookie: string | Cookie, value: string = '', options: CookieOptions = {}): this {
+    const cookie = nameOrCookie instanceof Cookie ? nameOrCookie : new Cookie(nameOrCookie, value, options);
+
+    // Browsers key cookies by name, path and domain: a second write for the
+    // same target replaces the first instead of shadowing it
+    this.cookies = this.cookies.filter((existing) => !existing.sameTarget(cookie));
+    this.cookies.push(cookie);
+
     return this;
   }
 
@@ -98,13 +113,15 @@ export class Response {
       this.raw.setHeader(name, value);
     }
 
-    // Write cookies
+    // Write cookies; anything the transport already carries is kept, so a
+    // cookie written straight onto the ServerResponse survives alongside the
+    // ones this response collected
     if (this.cookies.length > 0) {
-      const cookieHeaders = this.cookies.map(({ name, value, options }) => {
-        return this.serializeCookie(name, value, options);
-      });
+      const cookieHeaders = serializeCookies(this.cookies);
+      const carried = this.raw.getHeader('Set-Cookie');
+      const previous = carried === undefined ? [] : Array.isArray(carried) ? carried : [carried];
 
-      this.raw.setHeader('Set-Cookie', cookieHeaders);
+      this.raw.setHeader('Set-Cookie', [...previous.map(String), ...cookieHeaders]);
     }
   }
 
@@ -205,56 +222,11 @@ export class Response {
       this.send(`<html><body><h1>View: ${template}</h1><pre>${JSON.stringify(data, null, 2)}</pre></body></html>`);
     }
   }
-
-  /**
-   * Serialize a cookie
-   */
-  private serializeCookie(name: string, value: string, options: CookieOptions): string {
-    let cookie = `${encodeURIComponent(name)}=${encodeURIComponent(value)}`;
-
-    if (options.maxAge) {
-      cookie += `; Max-Age=${options.maxAge}`;
-    }
-
-    if (options.domain) {
-      cookie += `; Domain=${options.domain}`;
-    }
-
-    if (options.path) {
-      cookie += `; Path=${options.path}`;
-    } else {
-      cookie += '; Path=/';
-    }
-
-    if (options.expires) {
-      cookie += `; Expires=${options.expires.toUTCString()}`;
-    }
-
-    if (options.httpOnly) {
-      cookie += '; HttpOnly';
-    }
-
-    if (options.secure) {
-      cookie += '; Secure';
-    }
-
-    if (options.sameSite) {
-      cookie += `; SameSite=${options.sameSite}`;
-    }
-
-    return cookie;
-  }
 }
 
 /**
- * Cookie options
+ * Cookie options - the attribute bag the Cookie value object is built from.
+ * Re-exported here so code that has always taken its cookie types from the
+ * response keeps working.
  */
-export interface CookieOptions {
-  maxAge?: number;
-  domain?: string;
-  path?: string;
-  expires?: Date;
-  httpOnly?: boolean;
-  secure?: boolean;
-  sameSite?: 'Strict' | 'Lax' | 'None';
-}
+export type { CookieOptions } from '@/Cookie/Cookie';

@@ -3,7 +3,7 @@
  * requests, remember-me authentication and session ID regeneration.
  */
 
-import { captureResponse, cookieValue, createRawRequest } from '@tests/Session/support';
+import { captureResponse, cookieHeader, cookieValue, createRawRequest } from '@tests/Session/support';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { EnsembleUserProvider } from '@/Auth/EnsembleUserProvider';
 import { SessionGuard } from '@/Auth/SessionGuard';
@@ -184,6 +184,13 @@ describe('SessionGuard', () => {
       const token = MemoryUser.rows.get(String(ada.getAuthIdentifier()))!.getRememberToken();
       expect(token).toMatch(/^[a-zA-Z0-9]{60}$/);
       expect(cookieValue(captured.cookies, 'remember_session_recaller')).toBe(`${ada.getAuthIdentifier()}|${token}`);
+
+      // The jar builds the five-year recaller with the guard's attributes
+      const header = cookieHeader(captured.cookies, 'remember_session_recaller')!;
+      expect(header).toContain('Max-Age=157680000');
+      expect(header).toContain('Path=/');
+      expect(header).toContain('HttpOnly');
+      expect(header).toContain('SameSite=Lax');
     });
 
     it('authentication survives after the session cookie is removed (AC)', async () => {
@@ -281,6 +288,8 @@ describe('SessionGuard', () => {
       const entry = captured.cookies.find((cookie) => cookie.startsWith('remember_session_recaller='));
       expect(entry).toBeDefined();
       expect(entry).toContain('Expires=Thu, 01 Jan 1970');
+      expect(entry).toContain('Max-Age=0');
+      expect(entry).toContain('Path=/');
     });
 
     it('logging out a guest is harmless', async () => {

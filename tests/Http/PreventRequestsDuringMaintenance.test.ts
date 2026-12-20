@@ -184,6 +184,8 @@ describe('PreventRequestsDuringMaintenance middleware', () => {
     expect(visitor.status).toBe(200);
     expect(visitor.body).toBe('online');
     expect(visitor.cookies.join('\n')).toContain(`${MAINTENANCE_COOKIE}=open-sesame`);
+    expect(visitor.cookies.join('\n')).toContain('Max-Age=157680000');
+    expect(visitor.cookies.join('\n')).toContain('HttpOnly');
 
     // Subsequent requests ride the cookie instead of the query string
     const returning = await request('GET', '/test', { cookie: `${MAINTENANCE_COOKIE}=open-sesame` });

@@ -48,6 +48,7 @@
 
 import type { ServiceProvider as ServiceProviderContract } from '@/Foundation/ServiceProvider';
 import { CacheServiceProvider } from '@/Cache/CacheServiceProvider';
+import { CookieServiceProvider } from '@/Cookie/CookieServiceProvider';
 import { DatabaseManager } from '@/Database/DatabaseManager';
 import { DatabaseServiceProvider } from '@/Database/DatabaseServiceProvider';
 import { EventServiceProvider } from '@/Events/EventServiceProvider';
@@ -152,6 +153,7 @@ export abstract class BaseTestCase {
     return [
       DatabaseServiceProvider,
       CacheServiceProvider,
+      CookieServiceProvider,
       EventServiceProvider as unknown as ServiceProviderClass,
       FilesystemServiceProvider,
       MailServiceProvider,
