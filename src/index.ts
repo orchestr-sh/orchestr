@@ -96,6 +96,7 @@ export { Password } from './Facades/Password';
 export { Gate as GateFacade } from './Facades/Gate';
 export { Hash } from './Facades/Hash';
 export { Crypt } from './Facades/Crypt';
+export { Cookie as CookieFacade } from './Facades/Cookie';
 export { Schedule as ScheduleFacade } from './Facades/Schedule';
 export { Mail as MailFacade } from './Facades/Mail';
 export { Notification as NotificationFacade } from './Facades/Notification';
@@ -142,6 +143,7 @@ export {
   decrypt,
   auth,
   password,
+  cookie,
   mail,
   notification,
   http,
@@ -793,6 +795,21 @@ export { ExecTask } from './Scheduling/Tasks/ExecTask';
 export { JobTask } from './Scheduling/Tasks/JobTask';
 export type { ScheduledJobClass } from './Scheduling/Tasks/JobTask';
 export type { ScheduledTask, TaskRunOptions } from './Scheduling/Contracts/ScheduledTask';
+
+// Cookie (Illuminate\Cookie)
+export { Cookie, FOREVER_MINUTES, normaliseSameSite } from './Cookie/Cookie';
+export type { CookieSameSite } from './Cookie/Cookie';
+export { CookieJar, COOKIE_DEFAULTS } from './Cookie/CookieJar';
+export type { CookieConfig } from './Cookie/CookieJar';
+export { CookieServiceProvider } from './Cookie/CookieServiceProvider';
+export { serializeCookie, serializeCookies } from './Cookie/serialize';
+export type { CookieFactory } from './Cookie/Contracts/Factory';
+export type { CookieQueueingFactory } from './Cookie/Contracts/QueueingFactory';
+export {
+  AddQueuedCookiesToResponse,
+  makeAddQueuedCookiesToResponse,
+  resolveCookieJar,
+} from './Cookie/Middleware/AddQueuedCookiesToResponse';
 
 // Session
 export { SessionManager, SESSION_DEFAULTS } from './Session/SessionManager';

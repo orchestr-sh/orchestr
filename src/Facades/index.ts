@@ -20,6 +20,7 @@ export { Password } from './Password';
 export { Gate } from './Gate';
 export { Hash } from './Hash';
 export { Crypt } from './Crypt';
+export { Cookie } from './Cookie';
 export { Mail } from './Mail';
 export { Notification } from './Notification';
 export { Broadcast } from './Broadcast';

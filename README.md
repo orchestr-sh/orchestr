@@ -1833,6 +1833,45 @@ import { csrf_field } from '@orchestr-sh/orchestr';
 Route.get('/charge', () => `<form method="POST" action="/charge">${csrf_field()}</form>`);
 ```
 
+## Cookies
+
+`CookieJar` builds cookies from the application's defaults and queues them for
+the next response, so controllers, guards and middleware never need the
+transport. `AddQueuedCookiesToResponse` (installed by `CookieServiceProvider`)
+empties the queue onto the response as its headers are written - queued cookies
+and cookies set directly with `res.cookie(...)` serialize through the same code,
+and the queue is drained at the request boundary so nothing leaks:
+
+```typescript
+import {
+  AddQueuedCookiesToResponse,
+  CookieFacade as Cookie,
+  CookieServiceProvider,
+  cookie,
+} from '@orchestr-sh/orchestr';
+
+app.register(CookieServiceProvider);
+kernel.use(AddQueuedCookiesToResponse); // prepended for you when a Kernel is bound
+
+Route.get('/theme', (_req, res) => {
+  cookie().queue('theme', 'dark', 60 * 24); // minutes; sent with this response
+  cookie().queue('session', 'admin', 0, '/admin'); // keyed by name *and* path
+  cookie().unqueue('session', '/admin'); // take one back out
+  cookie().expire('theme'); // queue a clearing cookie: Max-Age=0 + past Expires
+
+  return res.send('ok');
+});
+
+const invite = cookie('invite', 'abc123'); // just the cookie, jar defaults applied
+Cookie.forever('welcome', 'yes').maxAge; // 34560000 - 400 days
+```
+
+Defaults come from `config('cookie')` (falling back to the cookie entries of
+`config('session')`, as Laravel does): `path`, `domain`, `secure` and
+`same_site`. A `SameSite=None` cookie is always written `Secure`, values are
+percent-encoded unless the cookie is marked `raw`, and `cookie()` /
+`Cookie.queue()` / `res.cookie(new Cookie(...))` all reach the same response.
+
 ## Hashing & Encryption
 
 `HashManager` puts password hashers behind the `Hasher` contract with three
@@ -2908,6 +2947,7 @@ Everything is import-based; nothing touches `globalThis`:
 | `base_path() / storage_path() / resource_path() / routes_path() / lang_path()` | Application-path helpers. |
 | `view(name, data)` / `route(name, params)` | View instances, named-route URLs. |
 | `session()` / `csrf_token()` / `csrf_field()` | Active request session + CSRF helpers (require StartSession). |
+| `cookie()` / `cookie(name, value?, minutes?)` | The application cookie jar, or a cookie built from its defaults (require CookieServiceProvider). |
 | `hash(value)` / `encrypt()` / `decrypt()` / `auth(guard?)` / `mail()` / `http()` / `factory(Model, count?)` / `fake(...)` | Pass-throughs to the hashing, encryption, auth, mail, HTTP-client and factory subsystems; `http()` falls back to the process-wide client factory when no application bound one, the others throw a helpful error if their service provider isn't registered. |
 | `data_get() / data_set() / value() / tap() / throw_if() / throw_unless() / class_basename()` | Laravel's utility helpers, dot-notation aware. |
 | `__('key', replacements?)` / `trans(...)` / `trans_choice(key, count)` | Translator lookups with `:name` replacement and count-selected plural forms (see Localization). |
@@ -4588,6 +4628,7 @@ npx orchestr deploy:rollback              # point the project back to the previo
 - ✅ HTTP Router & Middleware
 - ✅ Exception Handling (abort, HttpExceptions, JSON/HTML rendering)
 - ✅ Sessions & CSRF Protection (array/file/cookie stores, flash data, token verification)
+- ✅ Cookie Jar (queued cookies, `Cookie` value object, response middleware)
 - ✅ Controllers with DI
 - ✅ FormRequest Validation
 - ✅ Query Builder

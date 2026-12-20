@@ -26,18 +26,21 @@
 import type { Authenticatable } from '@/Auth/Contracts/Authenticatable';
 import type { StatefulGuard } from '@/Auth/Contracts/Guard';
 import type { AuthCredentials, UserProvider } from '@/Auth/Contracts/UserProvider';
+import type { CookieOptions } from '@/Cookie/Cookie';
 import type { Request } from '@/Routing/Request';
-import type { CookieOptions } from '@/Routing/Response';
 import type { Response } from '@/Routing/Response';
 import type { Store } from '@/Session/Contracts/Store';
+import { normaliseSameSite } from '@/Cookie/Cookie';
+import { CookieJar } from '@/Cookie/CookieJar';
 import { AuthenticationException } from '@/Foundation/Exceptions/AuthenticationException';
 import { Str } from '@/Support/Str';
 import { UserNotFoundException } from './UserNotFoundException';
 
 /**
- * Laravel's remember cookie lives for five years
+ * Laravel's remember cookie lives for five years, in the minutes the
+ * cookie jar counts lifetimes in
  */
-const RECALLER_LIFETIME_SECONDS = 60 * 60 * 24 * 365 * 5;
+const RECALLER_LIFETIME_MINUTES = 60 * 24 * 365 * 5;
 
 /**
  * Default attributes for the recaller cookie: readable only by the browser,
@@ -98,6 +101,15 @@ export class SessionGuard implements StatefulGuard {
 
   protected readonly cookieOptions: CookieOptions;
 
+  /**
+   * The jar the guard builds its cookies with: it owns the attribute defaults
+   * (path, domain, secure, SameSite) the remember cookie is written with, so
+   * the lifetime and expiry arithmetic lives in one place for the whole
+   * framework
+   * Laravel: SessionGuard::getCookieJar()
+   */
+  protected readonly cookies: CookieJar;
+
   constructor(
     /**
      * Guard name; keys the session entries and recaller cookie after it,
@@ -115,6 +127,12 @@ export class SessionGuard implements StatefulGuard {
     this.request = options.request;
     this.response = options.response;
     this.cookieOptions = { ...RECALLER_COOKIE_OPTIONS, ...(options.cookie ?? {}) };
+    this.cookies = new CookieJar({
+      path: this.cookieOptions.path,
+      domain: this.cookieOptions.domain,
+      secure: this.cookieOptions.secure,
+      same_site: normaliseSameSite(this.cookieOptions.sameSite),
+    });
   }
 
   /**
@@ -412,7 +430,19 @@ export class SessionGuard implements StatefulGuard {
       );
     }
 
-    this.response.cookie(this.getRecallerName(), `${user.getAuthIdentifier()}|${token}`, this.recallerCookieOptions());
+    const value = `${user.getAuthIdentifier()}|${token}`;
+
+    this.response.cookie(
+      this.cookies.make(
+        this.getRecallerName(),
+        value,
+        RECALLER_LIFETIME_MINUTES,
+        undefined,
+        undefined,
+        undefined,
+        this.recallerIsHttpOnly()
+      )
+    );
   }
 
   /**
@@ -429,22 +459,17 @@ export class SessionGuard implements StatefulGuard {
       return;
     }
 
-    this.response.cookie(this.getRecallerName(), '', {
-      ...this.recallerCookieOptions(),
-      maxAge: 0,
-      expires: new Date(0),
-    });
+    this.response.cookie(
+      this.cookies.forget(this.getRecallerName(), undefined, undefined, undefined, this.recallerIsHttpOnly())
+    );
   }
 
   /**
-   * Cookie attributes for the long-lived remember cookie
+   * Whether the recaller cookie stays out of JavaScript's reach; on unless
+   * the guard's cookie configuration says otherwise
    */
-  protected recallerCookieOptions(): CookieOptions {
-    return {
-      ...this.cookieOptions,
-      maxAge: RECALLER_LIFETIME_SECONDS,
-      expires: new Date(Date.now() + RECALLER_LIFETIME_SECONDS * 1000),
-    };
+  protected recallerIsHttpOnly(): boolean {
+    return this.cookieOptions.httpOnly !== false;
   }
 
   /**

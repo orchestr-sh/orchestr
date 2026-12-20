@@ -1,4 +1,5 @@
 import { IncomingMessage, ServerResponse, createServer, Server } from 'http';
+import type { CookieQueueingFactory } from '@/Cookie/Contracts/QueueingFactory';
 import type { Handler } from '@/Foundation/Exceptions';
 import type { Middleware, MiddlewareArgument } from '@/Routing/Pipeline';
 import { Application } from '@/Foundation/Application';
@@ -53,6 +54,28 @@ export class Kernel {
       // reset here the way Laravel's scoped container resets between
       // requests: every request gets a fresh scope.
       this.app.forgetScopedInstances();
+
+      // ...and so does the cookie jar: whatever a request queued but never
+      // got to send cannot ride along on the next one
+      this.forgetQueuedCookies();
+    }
+  }
+
+  /**
+   * Drop any cookies still parked in the application's jar once the request
+   * is over. The middleware already empties it onto the response; this is the
+   * safety net for requests that ended before headers were written.
+   * Laravel: the per-request container holding a per-request jar
+   */
+  private forgetQueuedCookies(): void {
+    if (!this.app.resolved('cookie')) {
+      return;
+    }
+
+    try {
+      this.app.make<CookieQueueingFactory>('cookie').flushQueuedCookies();
+    } catch {
+      // A jar that cannot be resolved has nothing to clean up
     }
   }
 

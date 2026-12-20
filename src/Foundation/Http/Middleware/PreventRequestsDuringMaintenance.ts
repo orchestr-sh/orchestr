@@ -32,6 +32,7 @@ import type { MaintenanceModeData } from '@/Foundation/MaintenanceMode';
 import type { Middleware } from '@/Routing/Pipeline';
 import type { Request } from '@/Routing/Request';
 import type { ViewFactory } from '@/View/ViewFactory';
+import { Cookie } from '@/Cookie/Cookie';
 import { JsonResponse, ResponseObject } from '@/Routing/Responses';
 import { getGlobalApp } from '@/Support/helpers';
 import { Str } from '@/Support/Str';
@@ -42,6 +43,12 @@ import { Str } from '@/Support/Str';
  * Laravel: Illuminate\Foundation\Http\Middleware\PreventRequestsDuringMaintenance::$_maintenanceCookieName
  */
 export const MAINTENANCE_COOKIE = '_maintenance_token';
+
+/**
+ * Minutes the bypass cookie lives for: five years, long enough that a
+ * visitor who unlocked the gate once is not locked out by the next deploy
+ */
+const MAINTENANCE_LIFETIME_MINUTES = 60 * 24 * 365 * 5;
 
 /**
  * The `maintenance` middleware configuration
@@ -136,7 +143,12 @@ export function makePreventRequestsDuringMaintenance(
       }
 
       if (req.get('secret') === secret) {
-        res.cookie(MAINTENANCE_COOKIE, secret, { path: '/', httpOnly: true, maxAge: 60 * 60 * 24 * 365 * 5 });
+        // Written straight onto the transport rather than queued through the
+        // cookie jar: the bypass has to reach the visitor even when this very
+        // middleware short-circuits the pipeline with a maintenance response
+        res.cookie(
+          Cookie.create(MAINTENANCE_COOKIE, secret, MAINTENANCE_LIFETIME_MINUTES, '/', undefined, undefined, true)
+        );
 
         return next();
       }
