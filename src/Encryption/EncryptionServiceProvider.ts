@@ -4,8 +4,10 @@
  * Binds the Encrypter into the container under 'encrypter', reading the
  * application key from the `app.key` config value with the APP_KEY
  * environment variable as the fallback, exactly where Laravel's
- * config/app.php does. Register it after the ConfigServiceProvider so
- * configured values win:
+ * config/app.php does. Keys retired by a rotation come from
+ * `app.previous_keys` (or APP_PREVIOUS_KEYS) and keep old payloads - cookies
+ * included - decryptable while new payloads seal under the current key.
+ * Register it after the ConfigServiceProvider so configured values win:
  *
  * Laravel: Illuminate\Encryption\EncryptionServiceProvider
  *
@@ -24,7 +26,16 @@ import { ServiceProvider } from '@/Foundation/ServiceProvider';
 
 export class EncryptionServiceProvider extends ServiceProvider {
   register(): void {
-    this.app.singleton('encrypter', () => new Encrypter(this.resolveKey()));
+    this.app.singleton('encrypter', () => {
+      const encrypter = new Encrypter(this.resolveKey());
+      const previous = this.resolvePreviousKeys();
+
+      if (previous.length > 0) {
+        encrypter.setPreviousKeys(previous);
+      }
+
+      return encrypter;
+    });
   }
 
   /**
@@ -58,6 +69,26 @@ export class EncryptionServiceProvider extends ServiceProvider {
     // The Encrypter turns the empty key into MissingAppKeyException with
     // Laravel's exact boot-time message
     return '';
+  }
+
+  /**
+   * The keys an APP_KEY rotation retired: `app.previous_keys` as a list or a
+   * comma-separated string, falling back to the APP_PREVIOUS_KEYS environment
+   * variable the way Laravel's config/app.php does
+   * Laravel: EncryptionServiceProvider::registerConfiguredPreviousKeys()
+   */
+  protected resolvePreviousKeys(): Array<string | Buffer> {
+    let source = this.configService()?.get<unknown>('app.previous_keys');
+
+    if ((source === undefined || source === null || source === '') && process.env.APP_PREVIOUS_KEYS) {
+      source = process.env.APP_PREVIOUS_KEYS;
+    }
+
+    const entries = Array.isArray(source) ? source : typeof source === 'string' ? source.split(',') : [];
+
+    return entries.filter(
+      (key): key is string | Buffer => (typeof key === 'string' && key !== '') || Buffer.isBuffer(key)
+    );
   }
 
   /**

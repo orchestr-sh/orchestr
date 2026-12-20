@@ -13,6 +13,11 @@
  * garbage. Values are JSON-serialised before encryption unless called with
  * `serialize = false` (the string-only path of encryptString()).
  *
+ * Key rotation follows Laravel's previous-keys model: new payloads are
+ * always sealed with the current key, while `decrypt()` also accepts
+ * payloads sealed with the keys registered through `setPreviousKeys()`
+ * (surfaced by `getAllKeys()`), so a rotated APP_KEY keeps old data openable.
+ *
  * Laravel: Illuminate\Encryption\Encrypter
  *
  * @example
@@ -52,6 +57,12 @@ export class Encrypter implements EncrypterContract {
    * The raw key bytes, validated at construction time
    */
   protected key: Buffer;
+
+  /**
+   * Raw keys retired by a rotation: they decrypt old payloads but never
+   * seal new ones
+   */
+  protected previousKeys: Buffer[] = [];
 
   constructor(
     key: string | Buffer,
@@ -118,6 +129,33 @@ export class Encrypter implements EncrypterContract {
    */
   getKey(): Buffer {
     return this.key;
+  }
+
+  /**
+   * The retired keys kept open for decryption, current key first
+   * Laravel: Encrypter::getAllKeys()
+   */
+  getAllKeys(): Buffer[] {
+    return [this.key, ...this.previousKeys];
+  }
+
+  /**
+   * The retired keys a payload may have been sealed with
+   * Laravel: Encrypter::getPreviousKeys()
+   */
+  getPreviousKeys(): Buffer[] {
+    return [...this.previousKeys];
+  }
+
+  /**
+   * Register the keys an APP_KEY rotation retired; each parses through the
+   * same rules as the current key, and decryption tries them after it
+   * Laravel: Encrypter::setPreviousKeys()
+   */
+  setPreviousKeys(keys: ReadonlyArray<string | Buffer> | null | undefined): this {
+    this.previousKeys = (keys ?? []).map((key) => this.parseKey(key));
+
+    return this;
   }
 
   /**
@@ -193,7 +231,8 @@ export class Encrypter implements EncrypterContract {
   }
 
   /**
-   * Open a payload, letting the GCM tag reject tampering
+   * Open a payload, letting the GCM tag reject tampering; the current key
+   * gets the first attempt and the previous keys of a rotation follow
    */
   protected decryptPayload(payload: string): string {
     if (typeof payload !== 'string' || payload === '') {
@@ -202,16 +241,20 @@ export class Encrypter implements EncrypterContract {
 
     const parsed = this.parsePayload(payload);
 
-    try {
-      const decipher = createDecipheriv(NODE_ALGORITHMS[this.cipher], this.key, parsed.iv);
-      decipher.setAuthTag(parsed.tag);
+    for (const key of this.getAllKeys()) {
+      try {
+        const decipher = createDecipheriv(NODE_ALGORITHMS[this.cipher], key, parsed.iv);
+        decipher.setAuthTag(parsed.tag);
 
-      return Buffer.concat([decipher.update(parsed.value), decipher.final()]).toString('utf8');
-    } catch (error) {
-      // A wrong key, a mutated byte or a foreign payload all land here -
-      // GCM authentication is the single gate
-      throw new DecryptException('The payload is invalid.', { cause: error });
+        return Buffer.concat([decipher.update(parsed.value), decipher.final()]).toString('utf8');
+      } catch {
+        // A wrong key is indistinguishable from tampering under GCM: the
+        // authentication tag fails and the next key takes its turn - no
+        // foreign payload ever opens, so nothing is silently accepted
+      }
     }
+
+    throw new DecryptException('The payload is invalid.');
   }
 
   /**

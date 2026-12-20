@@ -29,6 +29,7 @@ export class Response {
   private responseHeaders: Record<string, string> = {};
   private cookies: Cookie[] = [];
   private beforeSendCallbacks: Array<() => void> = [];
+  private cookieTransformers: Array<(cookies: Cookie[]) => Cookie[]> = [];
 
   constructor(res: ServerResponse) {
     this.raw = res;
@@ -43,6 +44,19 @@ export class Response {
    */
   beforeSend(callback: () => void): this {
     this.beforeSendCallbacks.push(callback);
+    return this;
+  }
+
+  /**
+   * Register a cookie transformation applied to every cookie this response
+   * carries - queued and directly set alike - after all beforeSend callbacks
+   * have finished writing cookies and just before the headers are built. The
+   * EncryptCookies middleware uses this seam so a cookie queued late in the
+   * request is still encrypted exactly once on its way out.
+   * Laravel: EncryptCookies rewriting the response's cookie bag
+   */
+  transformCookies(transform: (cookies: Cookie[]) => Cookie[]): this {
+    this.cookieTransformers.push(transform);
     return this;
   }
 
@@ -104,6 +118,16 @@ export class Response {
 
     for (const callback of callbacks) {
       callback();
+    }
+
+    // Cookie transformations run last, over every cookie the callbacks and
+    // the route left behind; each applies once so the same response can never
+    // be double-transformed
+    const transformers = this.cookieTransformers;
+    this.cookieTransformers = [];
+
+    for (const transform of transformers) {
+      this.cookies = transform(this.cookies);
     }
 
     this.raw.statusCode = this.statusCode;

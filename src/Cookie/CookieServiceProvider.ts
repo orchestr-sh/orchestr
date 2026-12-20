@@ -2,8 +2,10 @@
  * CookieServiceProvider
  *
  * Binds the application's cookie jar into the container under 'cookie' and
- * ships the middleware that drains it onto responses, the way Laravel's
- * CookieServiceProvider plus the framework's global middleware stack do.
+ * ships the middleware the web stack needs: EncryptCookies (a boundary over
+ * the 'encrypter' binding - pass-through while no encryption is configured)
+ * and AddQueuedCookiesToResponse, the way Laravel's CookieServiceProvider
+ * plus the framework's web middleware group do.
  *
  * The defaults the jar builds cookies with come from the `cookie` config
  * section, layered over the cookie entries of the `session` section (Laravel
@@ -22,38 +24,42 @@
  * @example
  * ```typescript
  * app.register(CookieServiceProvider);
- *
  * const kernel = new Kernel(app);
  * app.instance('kernel', kernel);
  *
- * await app.boot(); // AddQueuedCookiesToResponse is now in the global stack
+ * await app.boot(); // EncryptCookies + AddQueuedCookiesToResponse are in the stack
  * ```
  */
 
 import type { CookieConfig } from '@/Cookie/CookieJar';
+import type { Encrypter as EncrypterContract } from '@/Encryption/Contracts/Encrypter';
 import type { Config as ConfigClass } from '@/Foundation/Config/Config';
 import type { Kernel } from '@/Foundation/Http/Kernel';
 import type { Middleware } from '@/Routing/Pipeline';
 import { normaliseSameSite } from '@/Cookie/Cookie';
 import { CookieJar, COOKIE_DEFAULTS } from '@/Cookie/CookieJar';
 import { AddQueuedCookiesToResponse } from '@/Cookie/Middleware/AddQueuedCookiesToResponse';
+import { EncryptCookies, EncryptCookiesMiddleware } from '@/Cookie/Middleware/EncryptCookies';
 import { ServiceProvider } from '@/Foundation/ServiceProvider';
 
 export class CookieServiceProvider extends ServiceProvider {
   /**
-   * Bind the jar (a per-application queue, so it is a singleton) and the
-   * middleware reference the Kernel stack consumes
+   * Bind the jar (a per-application queue, so it is a singleton), the
+   * encryption boundary over the application encrypter, and the middleware
+   * references the Kernel stack consumes
    */
   register(): void {
     this.app.singleton('cookie', () => new CookieJar(this.getConfig()));
     this.app.bind('cookie.middleware', () => AddQueuedCookiesToResponse);
+    this.app.singleton('cookie.encrypt', () => new EncryptCookies(this.app.make<EncrypterContract>('encrypter')));
+    this.app.bind('cookie.encrypt.middleware', () => EncryptCookiesMiddleware);
   }
 
   /**
    * The services provided by this provider
    */
   provides(): string[] {
-    return ['cookie', 'cookie.middleware'];
+    return ['cookie', 'cookie.middleware', 'cookie.encrypt', 'cookie.encrypt.middleware'];
   }
 
   /**
@@ -98,13 +104,21 @@ export class CookieServiceProvider extends ServiceProvider {
   }
 
   /**
-   * Put the middleware in front of the application's own stack so anything
-   * that queues a cookie - routing, session, auth - runs inside it
+   * Put the cookie middleware in front of the application's own stack: the
+   * encryption boundary outermost, then the queue drain, so anything that
+   * queues or sets a cookie - routing, session, auth - runs inside both and
+   * its cookies leave encrypted. Without a bound encrypter the encryption
+   * middleware passes through, keeping plaintext behaviour for apps that do
+   * not configure a key.
    */
   protected installMiddleware(): void {
-    const middleware = this.app.bound('cookie.middleware')
+    const drain = this.app.bound('cookie.middleware')
       ? this.app.make<Middleware>('cookie.middleware')
       : AddQueuedCookiesToResponse;
+
+    const encrypt = this.app.bound('cookie.encrypt.middleware')
+      ? this.app.make<Middleware>('cookie.encrypt.middleware')
+      : EncryptCookiesMiddleware;
 
     if (!this.app.bound('kernel')) {
       return;
@@ -118,13 +132,15 @@ export class CookieServiceProvider extends ServiceProvider {
       return;
     }
 
-    // Registering the provider twice must not drain the queue through the
-    // same response twice
-    if (kernel.getMiddleware().includes(middleware)) {
+    // Registering the provider twice must not drain the queue - or encrypt
+    // the response - through the same pipeline twice
+    const pending = [encrypt, drain].filter((middleware) => !kernel.getMiddleware().includes(middleware));
+
+    if (pending.length === 0) {
       return;
     }
 
-    kernel.prepend(middleware);
+    kernel.prepend(pending);
   }
 
   /**
