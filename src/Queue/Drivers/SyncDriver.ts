@@ -4,33 +4,65 @@
  * Synchronous queue driver that executes jobs immediately.
  * Useful for local development and testing.
  *
- * Mirrors Laravel's Illuminate\Queue\SyncQueue.
+ * Mirrors Laravel's Illuminate\Queue\SyncQueue. Like the async drivers it runs
+ * the queued-job context round trip: a payload is created (which lets the
+ * ContextServiceProvider snapshot the dispatching context), the job executes
+ * inside its own log-context scope, and JobProcessing/JobProcessed fire around
+ * the handle() call.
  */
 
+import type { DispatcherContract } from '@/Events/Contracts/Dispatcher';
+import type { Application } from '@/Foundation/Application';
+import type { ContextRepositoryContract } from '@/Log/Context/Contracts/ContextRepository';
 import type { QueueDriver, QueueDriverJob } from '@/Queue/Contracts/QueueDriver';
 import type { Job } from '@/Queue/Job';
 import type { QueueConnectionConfig } from '@/Queue/QueueManager';
+import { Event } from '@/Events/Event';
+import { JobProcessed } from '@/Queue/Events/JobProcessed';
+import { JobProcessing } from '@/Queue/Events/JobProcessing';
+import { JobPayload } from '@/Queue/JobPayload';
 
 export class SyncDriver implements QueueDriver {
   protected connectionName: string = 'sync';
 
-  constructor(protected config: QueueConnectionConfig) {}
+  constructor(
+    protected config: QueueConnectionConfig,
+    protected app?: Application
+  ) {}
 
   async size(_queue?: string): Promise<number> {
     return 0;
   }
 
   async push(job: Job, _queue?: string): Promise<string> {
-    try {
-      await job.handle();
-    } catch (error) {
-      if (job.failed) {
-        await job.failed(error as Error);
-      }
-      throw error;
-    }
+    // Serialize through the same payload path the durable drivers use, so the
+    // queued-job context modifiers capture the dispatching scope's context.
+    const payload = await JobPayload.create(job);
+    job._payload = payload;
 
-    return job.uuid;
+    const run = async (): Promise<string> => {
+      // Laravel's SyncQueue pops the just-pushed job and processes it through
+      // the handler, firing JobProcessing/JobProcessed around it; the context
+      // hydration listener runs on JobProcessing, inside the scope below.
+      await this.fireEvent(new JobProcessing(this.connectionName, job));
+
+      try {
+        await job.handle();
+      } catch (error) {
+        if (job.failed) {
+          await job.failed(error as Error);
+        }
+        throw error;
+      }
+
+      await this.fireEvent(new JobProcessed(this.connectionName, job));
+
+      return job.uuid;
+    };
+
+    const context = this.context();
+
+    return context ? context.scope(run) : run();
   }
 
   async pushRaw(_payload: string, _queue?: string, _options?: Record<string, any>): Promise<string> {
@@ -81,5 +113,30 @@ export class SyncDriver implements QueueDriver {
    */
   executesInline(): boolean {
     return true;
+  }
+
+  /**
+   * Dispatch a queue event through the application's event dispatcher when the
+   * driving application has one; a bare driver instance stays silent.
+   */
+  protected async fireEvent(event: Event): Promise<void> {
+    if (!this.app || !this.app.bound('events')) {
+      return;
+    }
+
+    await this.app.make<DispatcherContract>('events').dispatch(event);
+  }
+
+  /**
+   * The shared log-context repository, when the driving application registered
+   * ContextServiceProvider. Type-only dependency on the contract keeps the
+   * Queue subsystem free of Log imports at runtime.
+   */
+  protected context(): ContextRepositoryContract | null {
+    if (!this.app || !this.app.bound('log.context')) {
+      return null;
+    }
+
+    return this.app.make<ContextRepositoryContract>('log.context');
   }
 }

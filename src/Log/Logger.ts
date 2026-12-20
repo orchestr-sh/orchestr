@@ -19,7 +19,7 @@
  * ```
  */
 
-import type { Handler, LogRecord, LogLevel } from '@/Log/Contracts/Logging';
+import type { Handler, LogProcessor, LogRecord, LogLevel } from '@/Log/Contracts/Logging';
 import { levelNumber } from '@/Log/Contracts/Logging';
 
 /**
@@ -42,6 +42,15 @@ export interface LoggerOptions {
 const DEFAULT_NAME = 'orchestr';
 
 export class Logger {
+  /**
+   * Processors run on every record every Logger writes, before the handler
+   * sees them. Monolog attaches processors per channel; Orchestr builds
+   * loggers ad hoc across subsystems (mail, broadcasts, per-channel clones),
+   * so a contextual processor lives on the class to reach every record.
+   * Laravel: Monolog Logger's per-channel processor stack
+   */
+  protected static processors: LogProcessor[] = [];
+
   protected handler: Handler;
 
   /** Threshold kept as the original name so derived clones round-trip it */
@@ -215,10 +224,59 @@ export class Logger {
   }
 
   /**
+   * Install a processor for every record every Logger writes. Registering a
+   * processor object whose class already runs replaces the earlier one, so
+   * repeated provider boots (or repeated application boots in one process)
+   * cannot stack duplicates of the same transformation.
+   */
+  static addProcessor(processor: LogProcessor): void {
+    const index = Logger.processors.findIndex((existing) => Logger.sameProcessor(existing, processor));
+
+    if (index !== -1) {
+      Logger.processors[index] = processor;
+      return;
+    }
+
+    Logger.processors.push(processor);
+  }
+
+  /**
+   * Remove a previously installed processor (identity, or same class for
+   * object processors).
+   */
+  static removeProcessor(processor: LogProcessor): void {
+    Logger.processors = Logger.processors.filter((existing) => !Logger.sameProcessor(existing, processor));
+  }
+
+  /**
+   * Run a record through the processor stack, in registration order. Each
+   * processor returns the record its successor sees; returning nothing leaves
+   * the record untouched.
+   */
+  static applyProcessors(record: LogRecord): LogRecord {
+    for (const processor of Logger.processors) {
+      record = (typeof processor === 'function' ? processor(record) : processor.process(record)) ?? record;
+    }
+
+    return record;
+  }
+
+  /**
+   * Identity for plain-function processors, class identity for object ones.
+   */
+  private static sameProcessor(a: LogProcessor, b: LogProcessor): boolean {
+    if (a === b) {
+      return true;
+    }
+
+    return typeof a === 'object' && typeof b === 'object' && a.constructor === b.constructor;
+  }
+
+  /**
    * Hand a finished record to the handler.
    */
   protected write(record: LogRecord): void {
-    this.handler.handle(record);
+    this.handler.handle(Logger.applyProcessors(record));
   }
 
   /**

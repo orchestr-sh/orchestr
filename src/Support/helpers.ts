@@ -13,6 +13,7 @@ import type { Encrypter as EncrypterContract } from '@/Encryption/Contracts/Encr
 import type { Config as ConfigClass } from '@/Foundation/Config/Config';
 import type { HashManager as HashManagerContract } from '@/Hashing/HashManager';
 import type { Factory as HttpFactoryClass } from '@/Http/Client/Factory';
+import type { ContextRepositoryContract } from '@/Log/Context/Contracts/ContextRepository';
 import type { MailManager } from '@/Mail/MailManager';
 import type { NotificationRouterLike } from '@/Notifications/Contracts/NotificationRouter';
 import type { RouteUrlParameters } from '@/Routing/UrlGenerator';
@@ -86,6 +87,48 @@ export function config<T = any>(key?: string, defaultValue?: T): T | ConfigClass
   }
 
   return configInstance.get(key, defaultValue);
+}
+
+/**
+ * Get / set the specified log context value.
+ *
+ * With no key the context repository itself is returned; an object of pairs
+ * is added to the current async scope's context (Laravel's `context()` helper
+ * forwards arrays to Repository::add); a string reads a value back with an
+ * optional default. Hidden values are only reachable through the repository's
+ * hidden APIs.
+ * Laravel: context($key, $default) in Illuminate\Foundation\helpers.php
+ */
+export function context(): ContextRepositoryContract;
+export function context(key: Record<string, any>): ContextRepositoryContract;
+export function context<T = any>(key: string, defaultValue?: T): T;
+export function context(key?: string | Record<string, any>, defaultValue?: any): any {
+  const repository = resolveContextRepository();
+
+  if (key === null || key === undefined) {
+    return repository;
+  }
+
+  if (typeof key === 'string') {
+    return repository.get(key, defaultValue);
+  }
+
+  return repository.add(key);
+}
+
+/**
+ * The shared context repository from the global application
+ */
+function resolveContextRepository(): ContextRepositoryContract {
+  const app = globalApp;
+
+  if (!app || !app.bound('log.context')) {
+    throw new Error(
+      'The log context is not available. Register ContextServiceProvider with your application before using context().'
+    );
+  }
+
+  return app.make<ContextRepositoryContract>('log.context');
 }
 
 /**

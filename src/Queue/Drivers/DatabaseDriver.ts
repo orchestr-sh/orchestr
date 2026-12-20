@@ -50,7 +50,7 @@ export class DatabaseDriver implements QueueDriver {
 
   async push(job: Job, queue?: string): Promise<string> {
     const queueName = this.getQueue(queue);
-    const payload = JobPayload.create(job);
+    const payload = await JobPayload.create(job);
     const now = Math.floor(Date.now() / 1000);
 
     const connection = this.getConnection();
@@ -88,7 +88,7 @@ export class DatabaseDriver implements QueueDriver {
 
   async later(delay: number | Date, job: Job, queue?: string): Promise<string> {
     const queueName = this.getQueue(queue);
-    const payload = JobPayload.create(job);
+    const payload = await JobPayload.create(job);
     const now = Math.floor(Date.now() / 1000);
 
     let availableAt: number;

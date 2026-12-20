@@ -5,10 +5,13 @@
  */
 
 import type { Job } from '@/Queue/Job';
+import { Event } from '@/Events/Event';
 
-export class JobProcessed {
+export class JobProcessed extends Event {
   constructor(
     public readonly connectionName: string,
     public readonly job: Job
-  ) {}
+  ) {
+    super();
+  }
 }
