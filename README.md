@@ -520,6 +520,39 @@ const activeRoles = await user.roles()
   .get();
 ```
 
+### Through Relationships
+
+```typescript
+import { Ensemble, HasManyThrough, HasOneThrough, DynamicRelation } from '@orchestr-sh/orchestr';
+
+export class Country extends Ensemble {
+  @DynamicRelation
+  posts(): HasManyThrough<Post, User, Country> {
+    return this.hasManyThrough(Post, User);
+    // posts join users on users.id = posts.user_id, filtered by users.country_id
+  }
+
+  @DynamicRelation
+  topPost(): HasOneThrough<Post, User, Country> {
+    return this.hasOneThrough(Post, User); // at most one related model
+  }
+
+  // The four keys are the walk: users.country_ref -> countries.code,
+  // posts.author_id -> users.ref_id
+  @DynamicRelation
+  contributedPosts(): HasManyThrough<Post, User, Country> {
+    return this.hasManyThrough(Post, User, 'country_ref', 'author_id', 'code', 'ref_id');
+  }
+}
+
+const posts = await country.posts().getResults();
+const countries = await Country.query().with('posts').get(); // one joined query, not one per country
+const withPosts = await Country.query().has('posts').get(); // correlated existence check
+const counted = await Country.query().withCount('posts').get(); // grouped over the join
+```
+
+A soft-deleting through model keeps its trashed rows out of the walk; `country.posts().withTrashedParents()` brings them back.
+
 ### Polymorphic Relationships
 
 ```typescript
@@ -3307,6 +3340,8 @@ table.change(column)                // Redefine existing column(s)
 
 - `HasOne` - One-to-one
 - `HasMany` - One-to-many
+- `HasOneThrough` - One-to-one through an intermediate model
+- `HasManyThrough` - One-to-many through an intermediate model
 - `BelongsTo` - Inverse of HasOne/HasMany
 - `BelongsToMany` - Many-to-many
 - `MorphOne` - Polymorphic one-to-one

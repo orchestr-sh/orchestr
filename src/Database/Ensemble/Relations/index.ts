@@ -7,6 +7,9 @@
 export { Relation } from './Relation';
 export { HasOne } from './HasOne';
 export { HasMany } from './HasMany';
+export { HasOneOrManyThrough } from './HasOneOrManyThrough';
+export { HasOneThrough } from './HasOneThrough';
+export { HasManyThrough } from './HasManyThrough';
 export { BelongsTo } from './BelongsTo';
 export { BelongsToMany } from './BelongsToMany';
 

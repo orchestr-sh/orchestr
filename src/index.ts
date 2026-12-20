@@ -293,7 +293,16 @@ export type {
 } from './Database/Ensemble/Aggregates';
 
 // Ensemble Relations
-export { Relation, HasOne, HasMany, BelongsTo, BelongsToMany } from './Database/Ensemble/Relations';
+export {
+  Relation,
+  HasOne,
+  HasMany,
+  HasOneOrManyThrough,
+  HasOneThrough,
+  HasManyThrough,
+  BelongsTo,
+  BelongsToMany,
+} from './Database/Ensemble/Relations';
 
 // Polymorphic Relations
 export { MorphMap, MorphOne, MorphMany, MorphTo, MorphToMany, MorphedByMany } from './Database/Ensemble/Relations';
@@ -306,6 +315,8 @@ export type {
   BelongsToAccessor,
   HasOneAccessor,
   HasManyAccessor,
+  HasOneThroughAccessor,
+  HasManyThroughAccessor,
   BelongsToManyAccessor,
   MorphOneAccessor,
   MorphManyAccessor,

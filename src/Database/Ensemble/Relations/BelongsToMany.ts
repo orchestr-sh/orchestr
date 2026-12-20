@@ -167,8 +167,12 @@ export class BelongsToMany<TRelated extends Ensemble, TParent extends Ensemble> 
 
   /**
    * Set the constraints for an eager load of the relation
+   *
+   * The eager run carries no single-parent constraint, so the pivot join this
+   * relation always needs is added here rather than left to `addConstraints`.
    */
   addEagerConstraints(models: TParent[]): void {
+    this.performJoin();
     const keys = this.getKeys(models, this.parentKey);
     this.query.whereIn(this.getQualifiedForeignPivotKeyName(), keys);
   }
@@ -203,12 +207,16 @@ export class BelongsToMany<TRelated extends Ensemble, TParent extends Ensemble> 
 
   /**
    * Build model dictionary keyed by the relation's foreign key
+   *
+   * `get()` migrates the aliased pivot columns onto the pivot relation as it
+   * hydrates, so the dictionary reads them from there; raw attributes are the
+   * fallback for rows that never went through it.
    */
   protected buildDictionary(results: EnsembleCollection<TRelated>): Record<any, TRelated[]> {
     const dictionary: Record<any, TRelated[]> = {};
 
     for (const result of results) {
-      const pivotAttributes = this.migratePivotAttributes(result);
+      const pivotAttributes = result.getRelation(this.accessor) ?? this.migratePivotAttributes(result);
       const key = pivotAttributes[this.foreignPivotKey];
 
       if (key !== null && key !== undefined) {
