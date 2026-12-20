@@ -92,6 +92,14 @@ export class Request {
    */
   private uploadedFiles: Record<string, UploadedFile | UploadedFile[]> = {};
 
+  /**
+   * The request-local cookie bag: the Cookie header parsed once, kept so
+   * middleware can transform values (EncryptCookies decrypts in place) and
+   * every reader sees the same view for the life of the request
+   * Laravel: Symfony's Request::$cookies ParameterBag
+   */
+  private cookieBag?: Record<string, any>;
+
   constructor(req: IncomingMessage) {
     this.raw = req;
     this.method = req.method || 'GET';
@@ -190,10 +198,47 @@ export class Request {
   }
 
   /**
-   * Parse the request's Cookie header
+   * The request's cookie bag: the Cookie header parsed on first access, with
+   * whatever transformations middleware has since applied to it. The bag is a
+   * copy, so writing through the returned object cannot corrupt it - use
+   * setCookie() (that is what the EncryptCookies middleware does).
    * Laravel: $request->cookie() / the cookie bag
    */
-  cookies(): Record<string, string> {
+  cookies(): Record<string, any> {
+    return { ...this.cookieBagOf() };
+  }
+
+  /**
+   * Get a cookie value from the request; a cookie the decryption boundary
+   * rejected reads as absent, so the default answers
+   * Laravel: $request->cookie('name', 'default')
+   */
+  cookie(name: string, defaultValue?: string): any {
+    return this.cookieBagOf()[name] ?? defaultValue;
+  }
+
+  /**
+   * Write a cookie into the request's bag - the seam middleware uses to hand
+   * downstream code decrypted values
+   * Laravel: $request->cookies->set($name, $value)
+   */
+  setCookie(name: string, value: any): void {
+    this.cookieBagOf()[name] = value;
+  }
+
+  /**
+   * The bag, parsed from the Cookie header the first time anything reads it
+   */
+  private cookieBagOf(): Record<string, any> {
+    this.cookieBag ??= this.parseCookieHeader();
+
+    return this.cookieBag;
+  }
+
+  /**
+   * Parse the Cookie header into name/value pairs
+   */
+  private parseCookieHeader(): Record<string, string> {
     const parsed: Record<string, string> = {};
 
     for (const pair of (this.header('cookie') ?? '').split(';')) {
@@ -211,14 +256,6 @@ export class Request {
     }
 
     return parsed;
-  }
-
-  /**
-   * Get a cookie value from the request
-   * Laravel: $request->cookie('name', 'default')
-   */
-  cookie(name: string, defaultValue?: string): string | undefined {
-    return this.cookies()[name] ?? defaultValue;
   }
 
   /**

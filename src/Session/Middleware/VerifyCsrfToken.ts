@@ -13,13 +13,16 @@
  */
 
 import { timingSafeEqual } from 'crypto';
+import type { Encrypter as EncrypterContract } from '@/Encryption/Contracts/Encrypter';
 import type { Middleware } from '@/Routing/Pipeline';
 import type { Request } from '@/Routing/Request';
 import type { Response } from '@/Routing/Response';
 import type { SessionManager } from '@/Session/SessionManager';
+import { CookieValuePrefix } from '@/Cookie/CookieValuePrefix';
+import { EncryptCookies } from '@/Cookie/Middleware/EncryptCookies';
 import { resolveSessionManager } from '@/Session/Middleware/StartSession';
 import { TokenMismatchException } from '@/Session/TokenMismatchException';
-import { config } from '@/Support/helpers';
+import { config, getGlobalApp } from '@/Support/helpers';
 import { Str } from '@/Support/Str';
 
 /**
@@ -56,7 +59,7 @@ export function makeVerifyCsrfToken(options: CsrfOptions = {}): Middleware {
     const passes =
       READ_METHODS.includes(req.method.toUpperCase()) ||
       inExceptArray(req, options.except ?? []) ||
-      tokensMatch(req, token);
+      tokensMatch(req, token, options);
 
     if (passes) {
       // Add the readable token cookie on the way out, like Laravel's
@@ -109,22 +112,73 @@ function inExceptArray(req: Request, extraExcepts: string[]): boolean {
  * the CSRF headers
  * Laravel: VerifyCsrfToken::getTokenFromRequest()
  */
-function tokenFromRequest(req: Request): string | undefined {
+function tokenFromRequest(req: Request, options: CsrfOptions): string | undefined {
   const input = req.input('_token');
 
   if (typeof input === 'string' && input !== '') {
     return input;
   }
 
-  return req.header('X-CSRF-TOKEN') ?? req.header('X-XSRF-TOKEN');
+  const csrf = req.header('X-CSRF-TOKEN');
+
+  if (csrf) {
+    return csrf;
+  }
+
+  const xsrf = req.header('X-XSRF-TOKEN');
+
+  return xsrf === undefined ? undefined : readableToken(xsrf, options.cookieName ?? XSRF_COOKIE_NAME);
+}
+
+/**
+ * The X-XSRF-TOKEN header echoes the readable XSRF-TOKEN cookie back, and
+ * with EncryptCookies installed that cookie travels encrypted: Laravel
+ * decrypts the header and strips the cookie's name prefix before comparing.
+ * A value the application's keys cannot open falls through unchanged - the
+ * comparison simply fails rather than answering 500 - so apps without an
+ * encrypter (or with a plain header) keep working.
+ * Laravel: VerifyCsrfToken::getTokenFromRequest() encrypted-header branch
+ */
+function readableToken(value: string, cookieName: string): string | undefined {
+  const encrypter = resolveEncrypter();
+
+  if (!encrypter) {
+    return value;
+  }
+
+  try {
+    const decrypted = encrypter.decrypt<string>(value, EncryptCookies.serialized(cookieName));
+
+    return CookieValuePrefix.validate(cookieName, decrypted, encrypter.getAllKeys()) ?? value;
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * The application's encrypter when the container has one; CSRF verification
+ * runs without it, treating headers as plain tokens
+ */
+function resolveEncrypter(): EncrypterContract | null {
+  const app = getGlobalApp();
+
+  if (!app || !app.bound('encrypter')) {
+    return null;
+  }
+
+  try {
+    return app.make<EncrypterContract>('encrypter');
+  } catch {
+    return null;
+  }
 }
 
 /**
  * Compare the presented token with the session's, in constant time
  * Laravel: hash_equals()
  */
-function tokensMatch(req: Request, expected: string): boolean {
-  const provided = tokenFromRequest(req);
+function tokensMatch(req: Request, expected: string, options: CsrfOptions): boolean {
+  const provided = tokenFromRequest(req, options);
 
   if (!provided) {
     return false;

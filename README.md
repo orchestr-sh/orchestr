@@ -1872,6 +1872,56 @@ Defaults come from `config('cookie')` (falling back to the cookie entries of
 percent-encoded unless the cookie is marked `raw`, and `cookie()` /
 `Cookie.queue()` / `res.cookie(new Cookie(...))` all reach the same response.
 
+### Encrypted cookies
+
+With an encrypter registered, `CookieServiceProvider` also installs
+`EncryptCookies` ahead of the queue drain: incoming cookies are decrypted
+into the request's cookie bag before any downstream middleware or route reads
+them, and every response cookie - direct or queued - is encrypted once as its
+headers are written, attributes intact. Session IDs, `XSRF-TOKEN`,
+remember-me recallers and the maintenance bypass all stay confidential on the
+wire while the session, CSRF and guard flows keep working unchanged:
+
+```typescript
+import {
+  EncryptCookies,
+  EncryptionServiceProvider,
+  ConfigServiceProvider,
+} from '@orchestr-sh/orchestr';
+
+app.register(new ConfigServiceProvider(app, { app: { key: 'base64:...' } }));
+app.register(EncryptionServiceProvider); // EncryptCookies passes through without it
+app.register(CookieServiceProvider); // installs EncryptCookies + AddQueuedCookiesToResponse
+```
+
+Values are authenticated with an HMAC prefix derived from the cookie's own
+name and key, so a payload cannot be replayed under a different cookie name;
+tampered, foreign-key, wrong-name and never-encrypted cookies read as absent
+(`req.cookie('theme')` answers `undefined`) instead of throwing or leaking
+ciphertext into application code. Rotating `APP_KEY` keeps old cookies
+decryptable through the encrypter's previous keys while new cookies seal with
+the current one:
+
+```typescript
+// config/app.ts
+export default { key: 'base64:new...', previous_keys: ['base64:old...'] };
+```
+
+Cookies other systems must see in plain text are excluded from the cycle and
+pass through byte-for-byte in both directions - either process-wide through
+the static list, or per application through the container-bound instance:
+
+```typescript
+EncryptCookies.except(['auth_purpose', 'analytics']); // every instance, process-wide
+app.make<EncryptCookies>('cookie.encrypt').disableFor('preview_toggle'); // this app
+
+EncryptCookies.flushState(); // drop static exclusions + serialisation state (tests)
+```
+
+`EncryptCookies.serialize(true)` switches payloads onto the encrypter's
+serialisation layer, so array-style cookies decrypt member by member with
+each member validated under its `name[index]` identity.
+
 ## Hashing & Encryption
 
 `HashManager` puts password hashers behind the `Hasher` contract with three
@@ -4629,6 +4679,7 @@ npx orchestr deploy:rollback              # point the project back to the previo
 - ✅ Exception Handling (abort, HttpExceptions, JSON/HTML rendering)
 - ✅ Sessions & CSRF Protection (array/file/cookie stores, flash data, token verification)
 - ✅ Cookie Jar (queued cookies, `Cookie` value object, response middleware)
+- ✅ Encrypted Cookies (`EncryptCookies` boundary, name-authenticated values, key rotation, exclusions)
 - ✅ Controllers with DI
 - ✅ FormRequest Validation
 - ✅ Query Builder

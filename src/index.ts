@@ -802,6 +802,7 @@ export type { CookieSameSite } from './Cookie/Cookie';
 export { CookieJar, COOKIE_DEFAULTS } from './Cookie/CookieJar';
 export type { CookieConfig } from './Cookie/CookieJar';
 export { CookieServiceProvider } from './Cookie/CookieServiceProvider';
+export { CookieValuePrefix } from './Cookie/CookieValuePrefix';
 export { serializeCookie, serializeCookies } from './Cookie/serialize';
 export type { CookieFactory } from './Cookie/Contracts/Factory';
 export type { CookieQueueingFactory } from './Cookie/Contracts/QueueingFactory';
@@ -810,6 +811,12 @@ export {
   makeAddQueuedCookiesToResponse,
   resolveCookieJar,
 } from './Cookie/Middleware/AddQueuedCookiesToResponse';
+export {
+  EncryptCookies,
+  EncryptCookiesMiddleware,
+  makeEncryptCookies,
+  resolveEncryptCookies,
+} from './Cookie/Middleware/EncryptCookies';
 
 // Session
 export { SessionManager, SESSION_DEFAULTS } from './Session/SessionManager';
