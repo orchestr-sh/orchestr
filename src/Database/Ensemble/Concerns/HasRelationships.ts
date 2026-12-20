@@ -10,7 +10,9 @@ import { EnsembleBuilder } from '@/Database/Ensemble/EnsembleBuilder';
 import { BelongsTo } from '@/Database/Ensemble/Relations/BelongsTo';
 import { BelongsToMany } from '@/Database/Ensemble/Relations/BelongsToMany';
 import { HasMany } from '@/Database/Ensemble/Relations/HasMany';
+import { HasManyThrough } from '@/Database/Ensemble/Relations/HasManyThrough';
 import { HasOne } from '@/Database/Ensemble/Relations/HasOne';
+import { HasOneThrough } from '@/Database/Ensemble/Relations/HasOneThrough';
 import { MorphedByMany } from '@/Database/Ensemble/Relations/MorphedByMany';
 import { MorphMany } from '@/Database/Ensemble/Relations/MorphMany';
 import { MorphOne } from '@/Database/Ensemble/Relations/MorphOne';
@@ -83,6 +85,85 @@ export abstract class HasRelationshipsMixin {
       finalForeignKey,
       finalLocalKey
     );
+  }
+
+  /**
+   * Define a one-to-one relationship through an intermediate model
+   *
+   * The keys name the walk rather than the models: `firstKey` lives on the
+   * through table and holds the parent's `localKey`, `secondKey` lives on the
+   * related table and holds the through model's `secondLocalKey`.
+   */
+  protected hasOneThrough<TRelated extends Ensemble, TThrough extends Ensemble>(
+    related: new () => TRelated,
+    through: new () => TThrough,
+    firstKey?: string,
+    secondKey?: string,
+    localKey?: string,
+    secondLocalKey?: string
+  ): HasOneThrough<TRelated, TThrough, any> {
+    const instance = new related();
+    const keys = this.throughKeys(through, firstKey, secondKey, localKey, secondLocalKey);
+
+    return new HasOneThrough<TRelated, TThrough, any>(
+      instance.newQuery() as EnsembleBuilder<TRelated>,
+      this as any,
+      keys.throughInstance,
+      keys.firstKey,
+      keys.secondKey,
+      keys.localKey,
+      keys.secondLocalKey
+    );
+  }
+
+  /**
+   * Define a one-to-many relationship through an intermediate model
+   */
+  protected hasManyThrough<TRelated extends Ensemble, TThrough extends Ensemble>(
+    related: new () => TRelated,
+    through: new () => TThrough,
+    firstKey?: string,
+    secondKey?: string,
+    localKey?: string,
+    secondLocalKey?: string
+  ): HasManyThrough<TRelated, TThrough, any> {
+    const instance = new related();
+    const keys = this.throughKeys(through, firstKey, secondKey, localKey, secondLocalKey);
+
+    return new HasManyThrough<TRelated, TThrough, any>(
+      instance.newQuery() as EnsembleBuilder<TRelated>,
+      this as any,
+      keys.throughInstance,
+      keys.firstKey,
+      keys.secondKey,
+      keys.localKey,
+      keys.secondLocalKey
+    );
+  }
+
+  /**
+   * Resolve the four keys of a through relationship
+   *
+   * The defaults follow Eloquent's convention: the through table carries the
+   * declaring model's foreign key, the related table carries the through
+   * model's, and both tables are referenced by their own primary keys.
+   */
+  private throughKeys<TThrough extends Ensemble>(
+    through: new () => TThrough,
+    firstKey?: string,
+    secondKey?: string,
+    localKey?: string,
+    secondLocalKey?: string
+  ): { throughInstance: TThrough; firstKey: string; secondKey: string; localKey: string; secondLocalKey: string } {
+    const throughInstance = new through();
+
+    return {
+      throughInstance,
+      firstKey: firstKey || this.getForeignKey(),
+      secondKey: secondKey || throughInstance.getForeignKey(),
+      localKey: localKey || (this as any).getKeyName(),
+      secondLocalKey: secondLocalKey || throughInstance.getKeyName(),
+    };
   }
 
   /**

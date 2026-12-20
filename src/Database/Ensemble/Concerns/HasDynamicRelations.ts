@@ -287,6 +287,24 @@ export type HasManyAccessor<
   | Promise<TRelated[]>
   | (() => import('@/Database/Ensemble/Relations/HasMany').HasMany<TRelated, TParent>);
 
+export type HasOneThroughAccessor<
+  TRelated extends import('@/Database/Ensemble/Ensemble').Ensemble,
+  TThrough extends import('@/Database/Ensemble/Ensemble').Ensemble,
+  TParent extends import('@/Database/Ensemble/Ensemble').Ensemble,
+> =
+  | TRelated
+  | Promise<TRelated | null>
+  | (() => import('@/Database/Ensemble/Relations/HasOneThrough').HasOneThrough<TRelated, TThrough, TParent>);
+
+export type HasManyThroughAccessor<
+  TRelated extends import('@/Database/Ensemble/Ensemble').Ensemble,
+  TThrough extends import('@/Database/Ensemble/Ensemble').Ensemble,
+  TParent extends import('@/Database/Ensemble/Ensemble').Ensemble,
+> =
+  | TRelated[]
+  | Promise<TRelated[]>
+  | (() => import('@/Database/Ensemble/Relations/HasManyThrough').HasManyThrough<TRelated, TThrough, TParent>);
+
 export type BelongsToManyAccessor<
   TRelated extends import('@/Database/Ensemble/Ensemble').Ensemble,
   TParent extends import('@/Database/Ensemble/Ensemble').Ensemble,

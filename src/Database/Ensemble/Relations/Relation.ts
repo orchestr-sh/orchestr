@@ -205,9 +205,15 @@ export abstract class Relation<TRelated extends Ensemble, TParent extends Ensemb
 
   /**
    * Get the relationship for eager loading
+   *
+   * An eager load constrains the query on every parent's keys, not on one
+   * parent's: the single-parent `addConstraints` belongs to a direct read, so
+   * this runs the query with those constraints switched off (the join a
+   * through/belongs-to-many query needs is added by its own eager
+   * constraints).
    */
   async getEager(): Promise<TRelated[]> {
-    return this.get();
+    return Relation.noConstraints(() => this.get());
   }
 
   /**
