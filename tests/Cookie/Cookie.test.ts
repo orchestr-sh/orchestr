@@ -10,7 +10,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { Cookie, FOREVER_MINUTES, normaliseSameSite } from '@/Cookie/Cookie';
 import { serializeCookie, serializeCookies } from '@/Cookie/serialize';
-import { freezeTime, travelBack, travelTo } from '@/Testing/Clock';
+import { freezeTime, travelBack } from '@/Testing/Clock';
 
 afterEach(() => {
   travelBack();
@@ -29,8 +29,7 @@ describe('Cookie', () => {
     });
 
     it('times a cookie out at the given minutes', () => {
-      travelTo('2026-06-01T12:00:00.000Z');
-      freezeTime();
+      freezeTime('2026-06-01T12:00:00.000Z');
 
       const cookie = Cookie.create('theme', 'dark', 60);
 
@@ -41,8 +40,7 @@ describe('Cookie', () => {
     });
 
     it('treats a negative lifetime as already expired', () => {
-      travelTo('2026-06-01T12:00:00.000Z');
-      freezeTime();
+      freezeTime('2026-06-01T12:00:00.000Z');
 
       const cookie = Cookie.create('theme', 'dark', -60);
 
@@ -61,8 +59,7 @@ describe('Cookie', () => {
     });
 
     it('honours every attribute it is given', () => {
-      travelTo('2026-06-01T12:00:00.000Z');
-      freezeTime();
+      freezeTime('2026-06-01T12:00:00.000Z');
 
       const cookie = Cookie.create('sid', 'abc', 120, '/admin', 'example.test', true, false, false, 'Strict');
 
@@ -75,8 +72,7 @@ describe('Cookie', () => {
 
   describe('forever()', () => {
     it('lasts 400 days', () => {
-      travelTo('2026-06-01T12:00:00.000Z');
-      freezeTime();
+      freezeTime('2026-06-01T12:00:00.000Z');
 
       const cookie = Cookie.forever('invite', 'abc123');
 
