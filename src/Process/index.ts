@@ -7,9 +7,12 @@
  * - Factory / PendingProcess: the fluent `Process.*` builder, run() and start().
  * - InvokedProcess: an async handle with incremental output, signals and timeouts.
  * - ProcessResult: command/exit/output/errorOutput + throw()/throwIf() guards.
+ * - Pool / InvokedProcessPool / ProcessPoolResults: concurrent process pools
+ *   via `Process.pool(...)` and `Process.concurrently(...)`.
+ * - Pipe: connected pipelines via `Process.pipe(...)`, stdout into stdin.
  * - Exceptions: ProcessFailedException, ProcessTimedOutException, ProcessStartFailedException.
  *
- * Pools/pipes and process fakes are separate tickets (051/052).
+ * Process fakes are a separate ticket (052).
  */
 
 // Core
@@ -21,6 +24,12 @@ export { InvokedProcess } from './InvokedProcess';
 export type { InvokedProcessOptions } from './InvokedProcess';
 export { ProcessResult } from './ProcessResult';
 export type { ProcessResultSnapshot } from './ProcessResult';
+export { Pool } from './Pool';
+export type { PoolCommands, PoolConfigurer, PoolKey, PoolOutputHandler } from './Pool';
+export { InvokedProcessPool } from './InvokedProcessPool';
+export { ProcessPoolResults } from './ProcessPoolResults';
+export { Pipe } from './Pipe';
+export type { PipeCommands, PipeConfigurer, PipeOutputHandler } from './Pipe';
 export { ProcessServiceProvider } from './ProcessServiceProvider';
 
 // Contracts

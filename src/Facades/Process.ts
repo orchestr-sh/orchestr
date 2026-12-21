@@ -3,7 +3,8 @@
  *
  * Static access to the process factory. Fluent configuration and
  * invocation (`Process.path(dir).run(['ls'])`, `Process.timeout(5).start(...)`),
- * plus `dispose()` to stop lingering children.
+ * pools and pipelines (`Process.pool(...)`, `Process.concurrently(...)`,
+ * `Process.pipe([...])`), plus `dispose()` to stop lingering children.
  *
  * The facade resolves the `process` container binding when an application
  * registered one (via ProcessServiceProvider); with no binding it falls back
@@ -16,6 +17,10 @@
  *
  * const result = await Process.run(['node', '-e', 'console.log("hi")']);
  * result.output(); // 'hi\n'
+ *
+ * const results = await Process.concurrently(['node slow.js', 'node other.js']);
+ *
+ * const final = await Process.pipe(['cat names.txt', 'wc -l']);
  *
  * const invoked = await Process.start(['node', '-e', 'setTimeout(()=>{},500)']);
  * while (invoked.running()) invoked.ensureNotTimedOut();
