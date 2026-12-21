@@ -224,6 +224,7 @@ export type { ViewConfig } from './View/ViewServiceProvider';
 export { MailServiceProvider } from './Mail/MailServiceProvider';
 export { NotificationServiceProvider } from './Notifications/NotificationServiceProvider';
 export { HttpServiceProvider } from './Http/Client/HttpServiceProvider';
+export { ProcessServiceProvider } from './Process/ProcessServiceProvider';
 
 // Database
 export { DatabaseManager } from './Database/DatabaseManager';
@@ -304,6 +305,24 @@ export type {
   TransportRequest as HttpTransportRequest,
   TransportResponse as HttpTransportResponse,
 } from './Http/Client/Contracts/Transport';
+
+// Process Execution (Illuminate\Process)
+export { Factory as ProcessFactory, defaultFactory as defaultProcessFactory } from './Process/Factory';
+export type { ProcessTracker } from './Process/Factory';
+export { PendingProcess } from './Process/PendingProcess';
+export type { ProcessCommand, ProcessEnvironment, ProcessInput } from './Process/PendingProcess';
+export { InvokedProcess } from './Process/InvokedProcess';
+export type { InvokedProcessOptions } from './Process/InvokedProcess';
+export { ProcessResult } from './Process/ProcessResult';
+export type { ProcessResultSnapshot } from './Process/ProcessResult';
+export type { ProcessOutputHandler, ProcessOutputStream, ProcessSignal } from './Process/Contracts/InvokedProcess';
+export type { InvokedProcess as InvokedProcessContract } from './Process/Contracts/InvokedProcess';
+export type { ProcessResult as ProcessResultContract, ProcessFailureCallback } from './Process/Contracts/ProcessResult';
+export { ProcessFailedException } from './Process/Exceptions/ProcessFailedException';
+export { ProcessStartFailedException } from './Process/Exceptions/ProcessStartFailedException';
+export { ProcessTimedOutException } from './Process/Exceptions/ProcessTimedOutException';
+export type { ProcessTimeoutType } from './Process/Exceptions/ProcessTimedOutException';
+export { Process } from './Facades/Process';
 
 // Ensemble Observers & Scopes
 export { ObserverRegistry, OBSERVER_EVENTS } from './Database/Ensemble/Observers';

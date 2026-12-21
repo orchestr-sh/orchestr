@@ -35,6 +35,7 @@ Requires Node `^22.18.0 || >=24.0.0` and TypeScript `>=5`.
 - [Mail](#mail)
 - [Notifications](#notifications)
 - [HTTP Client](#http-client)
+- [Process Execution](#process-execution)
 - [Localization](#localization)
 - [Collections, Strings & Helpers](#collections-strings--helpers)
 - [Configuration & Environment](#configuration--environment)
@@ -2807,7 +2808,114 @@ Http.stopFaking(); // drop all stubs and recordings
 the container's `http` binding; standalone scripts and tests fall back to a
 process-wide default factory, so `Http.fake()` works without an application.
 
+## Process Execution
+
+Processes run through a Laravel-shaped component over `node:child_process`:
+the same `Process` facade, fluent options, result object and exceptions as
+`Illuminate\Process`. `run` invokes a process and awaits its result, while
+`start` returns an `InvokedProcess` to work with while the child runs.
+
+```typescript
+import { Process } from '@orchestr-sh/orchestr/Facades';
+
+// Array commands execute directly - no shell, arguments pass verbatim.
+const result = await Process.run(['node', 'script.js', '--flag']);
+
+result.command(); // "'node' 'script.js' '--flag'"
+result.successful(); // exit code was 0
+result.failed();
+result.exitCode(); // number | null (128 + N when killed by signal)
+result.output(); // captured stdout
+result.errorOutput(); // captured stderr
+result.seeInOutput('done'); // contains-check on stdout
+result.seeInErrorOutput('oops');
+
+// String commands are the explicit opt-in to shell execution: they run
+// through the platform shell verbatim - nothing is interpolated internally.
+await Process.run('echo shell-pipe | wc -l');
+```
+
+Fluent options mirror Laravel - and every option applies to both sync and
+async invocation:
+
+```typescript
+const result = await Process
+  .path('/srv/import') // working directory
+  .env({ IMPORT_PATH: '/srv/data', LOAD_PATH: false }) // false/null removes an inherited var
+  .input('payload for stdin') // written to stdin, then stdin closes
+  .timeout(120) // total budget, 60s default; throws when exceeded
+  .idleTimeout(30) // max silence between chunks of output
+  .output((type, chunk) => log.info(chunk)) // real-time stdout/stderr callback
+  .run(['bash', 'import.sh']);
+
+// forever() disables the total budget; quietly() captures nothing (the
+// output callbacks still fire); tty() hands the child the parent's
+// terminal where supported (Process.supportsTty()).
+await Process.forever().quietly().run(['bash', 'bulk.sh']);
+```
+
+`throw` / `throwIf` turn failed results into result-aware exceptions and
+return the result unchanged on success:
+
+```typescript
+await Process.run(['composer', 'install']).throw(); // ProcessFailedException
+await Process.run(['composer', 'update']).throwIf($condition);
+
+// Timeouts terminate the child and throw ProcessTimedOutException
+// (timeoutType: 'general' | 'idle') carrying the captured result.
+try {
+  await Process.timeout(5).run(['bash', 'slow.sh']);
+} catch (error) {
+  error instanceof ProcessTimedOutException; // true
+  error.result.output(); // whatever was written before the kill
+}
+```
+
+Asynchronous processes continue doing application work while the child
+runs, and expose ids, signals, incremental output and guarded waits:
+
+```typescript
+const process = await Process.timeout(120).start(['bash', 'import.sh']);
+
+process.id(); // OS pid while running, null after
+process.running();
+
+// do other work...
+process.output(); // everything captured so far
+process.latestOutput(); // stdout since the last call
+process.latestErrorOutput(); // stderr since the last call
+
+while (process.running()) {
+  process.ensureNotTimedOut(); // throws once the budget has lapsed
+}
+
+process.signal(12); // SIGUSR2 - numbers or Node signal names
+
+const final = await process.wait(); // ProcessResult, throws on timeout
+```
+
+`waitUntil` stops waiting as soon as its callback returns truthy, so a
+long-running child can be driven by its own output:
+
+```typescript
+const process = await Process.start(['node', 'server.js']);
+
+await process.waitUntil((type, output) => output.includes('Ready...'));
+// process.running() is still true here - the wait stopped, not the child
+
+process.signal('SIGTERM');
+await process.wait();
+```
+
+With `ProcessServiceProvider` registered the facade resolves the container's
+`process` binding (a singleton `Factory`); standalone scripts and tests fall
+back to a process-wide default factory. The factory tracks started-but-
+unsettled processes so a shutdown hook can terminate them with
+`dispose()` - Node, unlike PHP, has no destructors to kill children for you.
+Pools, pipes and process fakes build on this foundation in later tickets.
+
 ## Localization
+
 
 Validation messages and application strings resolve through a Laravel-shaped
 translator: `lang/{locale}/{group}` files, `:name` replacement, `|`
@@ -4801,6 +4909,7 @@ npx orchestr deploy:rollback              # point the project back to the previo
 - ✅ Mail (Mailables rendered through the view system, smtp/log/array/failover transports, storage-disk attachments, queued delivery, fakes & assertions)
 - ✅ Notifications (mail/database/broadcast channels, `Notifiable` models, on-demand routing, stored `DatabaseNotification` rows, queued sends, `NotificationSent`/`NotificationFailed` events, fakes & assertions)
 - ✅ HTTP Client (`Http` facade / `http()` helper - fluent PendingRequest, verbs, JSON/form/multipart bodies, auth headers, digest challenge, sinks, retries with backoff, `throw`/`throwIf`/`retryWhen` hooks, fakes with pattern stubs, sequences & assertions, pluggable `Transport` over Node's `fetch`)
+- ✅ Process Execution (`Process` facade - Laravel-shaped `PendingProcess`/`InvokedProcess`/`ProcessResult` over `node:child_process`: shell-free array commands, explicit string-shell, `path`/`input`/`env` (with removal)/`timeout`/`idleTimeout`/`forever`/`quietly`/`tty`, real-time output callbacks, signals, incremental output, `wait`/`waitUntil`, failed/timeout/start exceptions, and `dispose()` child cleanup; pools, pipes & fakes to follow)
 - ✅ Localization (Translator with `:name` replacement, `|` pluralization & `{n}`/`[min,max]` specs, locale fallback chain, JSON + nested object/TS language files, `package::file.key` namespaces, `__()` / `trans_choice()`, `Lang` facade, `Accept-Language` middleware, translated validation messages, `lang:publish`)
 - ✅ Broadcasting (`Broadcast` facade / `broadcast()` helper - log/null/pusher drivers over the HTTP client, `ShouldBroadcast`/`ShouldBroadcastNow` events with `broadcastOn`/`broadcastAs`/`broadcastWith`/`broadcastWhen`/`broadcastQueue`, channel + presence authorization callbacks, the `/broadcasting/auth` controller & route helper, queued delivery through the queue subsystem, and `Broadcast::fake()` assertions)
 - ✅ Testing Framework (TestCase over the real Kernel, RefreshDatabase/DatabaseTransactions, response & database assertions, acting-as, service fakes, time travel)

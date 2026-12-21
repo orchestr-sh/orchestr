@@ -1,0 +1,78 @@
+/**
+ * Process Facade
+ *
+ * Static access to the process factory. Fluent configuration and
+ * invocation (`Process.path(dir).run(['ls'])`, `Process.timeout(5).start(...)`),
+ * plus `dispose()` to stop lingering children.
+ *
+ * The facade resolves the `process` container binding when an application
+ * registered one (via ProcessServiceProvider); with no binding it falls back
+ * to the process-wide default factory, so standalone scripts and tests can
+ * invoke processes without booting anything.
+ *
+ * @example
+ * ```typescript
+ * import { Process } from '@orchestr-sh/orchestr/Facades';
+ *
+ * const result = await Process.run(['node', '-e', 'console.log("hi")']);
+ * result.output(); // 'hi\n'
+ *
+ * const invoked = await Process.start(['node', '-e', 'setTimeout(()=>{},500)']);
+ * while (invoked.running()) invoked.ensureNotTimedOut();
+ * await invoked.wait();
+ * ```
+ */
+
+import type { Factory } from '@/Process/Factory';
+import { defaultFactory } from '@/Process/Factory';
+import { Facade } from '@/Support/Facade';
+
+class ProcessFacadeClass extends Facade {
+  protected static getFacadeAccessor(): string {
+    return 'process';
+  }
+}
+
+/**
+ * The active factory: the container's `process` binding when present,
+ * the process-wide default otherwise.
+ */
+function resolveFactory(): Factory {
+  try {
+    const app = Facade.getFacadeApplication();
+
+    if (app && app.bound('process')) {
+      return app.make<Factory>('process');
+    }
+  } catch {
+    // Fall through to the default factory.
+  }
+
+  return defaultFactory();
+}
+
+export const Process = new Proxy(ProcessFacadeClass, {
+  get(target, prop) {
+    // Statics on the facade class itself come first.
+    if (prop in target) {
+      const value = (target as any)[prop];
+
+      if (typeof value === 'function') {
+        return value.bind(target);
+      }
+
+      return value;
+    }
+
+    // Everything else runs against the factory.
+    const root = resolveFactory() as Factory;
+
+    const value = (root as any)[prop];
+
+    if (typeof value === 'function') {
+      return (...args: any[]) => value.apply(root, args);
+    }
+
+    return value;
+  },
+}) as unknown as typeof ProcessFacadeClass & Factory;
