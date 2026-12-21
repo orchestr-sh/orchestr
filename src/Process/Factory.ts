@@ -9,8 +9,9 @@
  * kill-on-destruct behaviour, which has no engine equivalent here.
  *
  * Faking (`fake`, `result`, `describe`, `sequence`, assertions,
- * `preventStrayProcesses`) and pools/pipes live in separate tickets; the
- * recording seams below are the only hooks reserved for them.
+ * `preventStrayProcesses`) lives in a separate ticket; the recording seams
+ * below are the only hooks reserved for it. Pools and pipes (`pool`,
+ * `concurrently`, `pipe`) fan out over the same PendingProcess builder.
  *
  * @example
  * ```typescript
@@ -25,7 +26,12 @@ import type { ProcessOutputHandler } from './Contracts/InvokedProcess';
 import type { ProcessResult as ProcessResultContract } from './Contracts/ProcessResult';
 import type { InvokedProcess } from './InvokedProcess';
 import type { ProcessCommand, ProcessEnvironment, ProcessInput } from './PendingProcess';
+import type { PipeCommands, PipeConfigurer, PipeOutputHandler } from './Pipe';
+import type { PoolCommands, PoolConfigurer, PoolOutputHandler } from './Pool';
+import type { ProcessPoolResults } from './ProcessPoolResults';
 import { PendingProcess } from './PendingProcess';
+import { Pipe } from './Pipe';
+import { Pool } from './Pool';
 
 /**
  * The minimal surface InvokedProcess needs from its factory (tracking);
@@ -146,6 +152,34 @@ export class Factory implements ProcessTracker {
    */
   async start(command?: ProcessCommand, output?: ProcessOutputHandler): Promise<InvokedProcess> {
     return this.newPendingProcess().start(command, output);
+  }
+
+  /**
+   * Start defining a pool of processes.
+   *
+   * Accepts a command list, a named record, or a configurer callback, as
+   * Laravel's `Process::pool(...)` does; the entries start concurrently.
+   */
+  pool(commands: PoolCommands | PoolConfigurer): Pool {
+    return new Pool(this, commands);
+  }
+
+  /**
+   * Run a pool of processes and wait for them to finish executing.
+   *
+   * Results keep the keys the commands were declared with, and a failing
+   * or timing-out command leaves no sibling running.
+   */
+  async concurrently(commands: PoolCommands | PoolConfigurer, output?: PoolOutputHandler): Promise<ProcessPoolResults> {
+    return (await this.pool(commands).start(output)).wait();
+  }
+
+  /**
+   * Run a series of piped processes, feeding each command's stdout into
+   * the next command's stdin, and resolve with the final result.
+   */
+  async pipe(commands: PipeCommands | PipeConfigurer, output?: PipeOutputHandler): Promise<ProcessResultContract> {
+    return new Pipe(this, commands).run(output);
   }
 
   /**
