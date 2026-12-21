@@ -394,7 +394,7 @@ describe('Queued event listeners', () => {
 
       // Serialize like a driver would, then process like the Worker does.
       const job = driver.pushed[0];
-      const raw = JobPayload.serialize(JobPayload.create(job));
+      const raw = JobPayload.serialize(await JobPayload.create(job));
       const payload = JobPayload.deserialize(raw);
 
       const jobClass = queue.getJobClass(payload.job);
@@ -428,7 +428,7 @@ describe('Queued event listeners', () => {
 
         await dispatcher.dispatch('user.created', ['extra']);
 
-        const payload = JobPayload.deserialize(JobPayload.serialize(JobPayload.create(driver.pushed[0])));
+        const payload = JobPayload.deserialize(JobPayload.serialize(await JobPayload.create(driver.pushed[0])));
         await CallQueuedListener.fromJSON(payload.data).handle();
 
         expect(RecordActivity.seen).toEqual(['user.created']);

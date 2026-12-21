@@ -6,6 +6,7 @@
  */
 
 import { randomUUID } from 'crypto';
+import type { SerializedLogContext } from '@/Log/Context/Contracts/ContextRepository';
 import type { Job } from './Job';
 import { isShouldBeUniqueUntilProcessing } from './Contracts/ShouldBeUnique';
 
@@ -29,14 +30,52 @@ export interface JobPayloadData {
   lockOwner: string | null;
   /** True for ShouldBeUniqueUntilProcessing jobs: the lock is released as soon as the job is popped */
   uniqueUntilProcessing: boolean;
+  /**
+   * Snapshot of the dispatching request's log context, added by the
+   * ContextServiceProvider's payload modifier while a queued job is created.
+   * Laravel: the 'illuminate:log:context' key Queue::createPayloadUsing appends
+   */
+  'illuminate:log:context'?: SerializedLogContext | null;
 }
+
+/**
+ * Payload modifier registered through JobPayload.createPayloadUsing(). A
+ * modifier receives the freshly created payload (and the job it describes)
+ * and returns the payload to store, optionally extended or replaced.
+ * Laravel: the callback passed to Queue::createPayloadUsing
+ */
+export type PayloadModifier = (job: Job, payload: JobPayloadData) => JobPayloadData | Promise<JobPayloadData>;
 
 export class JobPayload {
   /**
-   * Create a payload from a job instance
+   * Registered payload modifiers, applied in registration order
+   * Laravel: Illuminate\Queue\Queue::$createPayloadCallbacks
    */
-  static create(job: Job): JobPayloadData {
-    return {
+  protected static modifiers: PayloadModifier[] = [];
+
+  /**
+   * Register a callback that can inspect/extend every job payload at creation
+   * time; pass null to drop all registered callbacks. This is the framework's
+   * one serialization extension point, so subsystems never patch individual
+   * drivers to smuggle data into payloads.
+   * Laravel: Illuminate\Queue\Queue::createPayloadUsing()
+   */
+  static createPayloadUsing(callback: PayloadModifier | null): void {
+    if (callback === null) {
+      JobPayload.modifiers = [];
+      return;
+    }
+
+    JobPayload.modifiers.push(callback);
+  }
+
+  /**
+   * Create a payload from a job instance. Async because payload modifiers run
+   * here, and the log-context modifier serializes the current async scope's
+   * snapshot before the job leaves the process.
+   */
+  static async create(job: Job): Promise<JobPayloadData> {
+    let payload: JobPayloadData = {
       uuid: job.uuid || randomUUID(),
       displayName: job.displayName(),
       job: job.constructor.name,
@@ -54,6 +93,12 @@ export class JobPayload {
       lockOwner: (job as any)._lockOwner ?? null,
       uniqueUntilProcessing: isShouldBeUniqueUntilProcessing(job),
     };
+
+    for (const modifier of JobPayload.modifiers) {
+      payload = (await modifier(job, payload)) ?? payload;
+    }
+
+    return payload;
   }
 
   /**

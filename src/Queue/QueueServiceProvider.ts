@@ -25,7 +25,7 @@ export class QueueServiceProvider extends ServiceProvider {
       const manager = new QueueManager(config, this.app);
 
       // Register built-in drivers
-      manager.registerDriver('sync', (driverConfig) => new SyncDriver(driverConfig));
+      manager.registerDriver('sync', (driverConfig) => new SyncDriver(driverConfig, this.app));
       manager.registerDriver('database', (driverConfig) => new DatabaseDriver(driverConfig, this.app));
       manager.registerDriver('null', (driverConfig) => new NullDriver(driverConfig));
       // ioredis is an optional peer dependency; the driver only connects

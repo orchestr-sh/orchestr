@@ -274,7 +274,7 @@ export class RedisDriver implements QueueDriver {
   async push(job: Job, queue?: string): Promise<string> {
     const client = await this.getClient();
     const queueName = this.getQueue(queue);
-    const payload = JobPayload.create(job);
+    const payload = await JobPayload.create(job);
     const now = Math.floor(Date.now() / 1000);
 
     const envelope: RedisJobEnvelope = {
@@ -332,7 +332,7 @@ export class RedisDriver implements QueueDriver {
   async later(delay: number | Date, job: Job, queue?: string): Promise<string> {
     const client = await this.getClient();
     const queueName = this.getQueue(queue);
-    const payload = JobPayload.create(job);
+    const payload = await JobPayload.create(job);
     const now = Math.floor(Date.now() / 1000);
     const availableAt = delay instanceof Date ? toUnixSeconds(delay) : now + Math.max(0, Math.floor(delay));
 

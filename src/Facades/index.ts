@@ -26,3 +26,4 @@ export { Notification } from './Notification';
 export { Broadcast } from './Broadcast';
 export { Http } from './Http';
 export { Lang } from './Lang';
+export { Context } from './Context';

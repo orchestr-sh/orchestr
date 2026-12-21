@@ -10,7 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Cookie } from '@/Cookie/Cookie';
 import { CookieJar, COOKIE_DEFAULTS } from '@/Cookie/CookieJar';
-import { freezeTime, travelBack, travelTo } from '@/Testing/Clock';
+import { freezeTime, travelBack } from '@/Testing/Clock';
 
 describe('CookieJar', () => {
   let jar: CookieJar;
@@ -89,8 +89,7 @@ describe('CookieJar', () => {
     });
 
     it('make() counts a lifetime in minutes', () => {
-      travelTo('2026-06-01T12:00:00.000Z');
-      freezeTime();
+      freezeTime('2026-06-01T12:00:00.000Z');
 
       const cookie = jar.make('sid', 'abc', 90);
 
@@ -99,8 +98,7 @@ describe('CookieJar', () => {
     });
 
     it('forever() builds a 400-day cookie', () => {
-      travelTo('2026-06-01T12:00:00.000Z');
-      freezeTime();
+      freezeTime('2026-06-01T12:00:00.000Z');
 
       const cookie = jar.forever('invite', 'abc');
 
@@ -136,8 +134,7 @@ describe('CookieJar', () => {
     });
 
     it('accepts an already-built cookie with every attribute intact', () => {
-      travelTo('2026-06-01T12:00:00.000Z');
-      freezeTime();
+      freezeTime('2026-06-01T12:00:00.000Z');
 
       const built = Cookie.create('sid', 'abc', 60, '/api', 'example.test', true, false, true, 'Strict');
       jar.queue(built);

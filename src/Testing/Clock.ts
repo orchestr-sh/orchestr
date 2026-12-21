@@ -112,13 +112,14 @@ class TestClock {
   }
 
   /**
-   * Pin the clock at the current (possibly travelled) instant
+   * Pin the clock at the current (possibly travelled) instant, or at an
+   * exact moment when one is given.
    * Laravel: $this->freezeTime()
    */
-  freeze(): void {
+  freeze(moment?: TimeLike): void {
     this.install();
 
-    const instant = this.now();
+    const instant = moment === undefined ? this.now() : toMillis(moment);
 
     this.frozenAt = instant;
     this.offsetMs = instant - RealDate.now();
@@ -224,11 +225,13 @@ export function travel(seconds: number): void {
 }
 
 /**
- * Pin the clock at the current instant
+ * Pin the clock at the current instant, or at an exact moment when one is
+ * given (atomic — unlike travelTo followed by freezeTime, which can race the
+ * real clock across a millisecond boundary).
  * Laravel: $this->freezeTime()
  */
-export function freezeTime(): void {
-  clock.freeze();
+export function freezeTime(moment?: TimeLike): void {
+  clock.freeze(moment);
 }
 
 /**

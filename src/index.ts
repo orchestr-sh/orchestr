@@ -102,6 +102,7 @@ export { Mail as MailFacade } from './Facades/Mail';
 export { Notification as NotificationFacade } from './Facades/Notification';
 export { Broadcast as BroadcastFacade } from './Facades/Broadcast';
 export { Http as HttpFacade } from './Facades/Http';
+export { Context } from './Facades/Context';
 
 // Helpers
 export {
@@ -168,7 +169,30 @@ export { Logger } from './Log/Logger';
 export type { LoggerOptions } from './Log/Logger';
 export { LineFormatter } from './Log/Formatters/LineFormatter';
 export { LOG_LEVELS, levelNumber, isLogLevel } from './Log/Contracts/Logging';
-export type { LogLevel, LogRecord, Formatter, Handler as LogHandler } from './Log/Contracts/Logging';
+export type {
+  LogLevel,
+  LogRecord,
+  Formatter,
+  Handler as LogHandler,
+  LogProcessor,
+  LogProcessorFunction,
+  LogProcessorObject,
+} from './Log/Contracts/Logging';
+
+// Log Context
+export { Repository as ContextRepository } from './Log/Context/Repository';
+export { ContextServiceProvider } from './Log/Context/ContextServiceProvider';
+export { ContextLogProcessor } from './Log/Context/ContextLogProcessor';
+export { ContextDehydrating } from './Log/Context/Events/ContextDehydrating';
+export { ContextHydrated } from './Log/Context/Events/ContextHydrated';
+export { LOG_CONTEXT_PAYLOAD_KEY } from './Log/Context/Contracts/ContextRepository';
+export type {
+  ContextRepositoryContract,
+  ContextKeyOrValues,
+  SerializedLogContext,
+  HydrationFailureCallback,
+} from './Log/Context/Contracts/ContextRepository';
+export type { ContextLogProcessorContract } from './Log/Context/Contracts/ContextLogProcessor';
 
 // Decorators
 export { Injectable } from './Support/Injectable';
@@ -177,6 +201,9 @@ export { ObservedBy } from './Database/Ensemble/Observers/ObservedBy';
 
 // Helper function for config
 export { config } from './Support/helpers';
+
+// Helper function for the log context
+export { context } from './Support/helpers';
 
 // Helper function for environment variables
 export { env } from './Support/helpers';

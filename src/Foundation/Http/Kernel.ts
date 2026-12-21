@@ -1,6 +1,7 @@
 import { IncomingMessage, ServerResponse, createServer, Server } from 'http';
 import type { CookieQueueingFactory } from '@/Cookie/Contracts/QueueingFactory';
 import type { Handler } from '@/Foundation/Exceptions';
+import type { ContextRepositoryContract } from '@/Log/Context/Contracts/ContextRepository';
 import type { Middleware, MiddlewareArgument } from '@/Routing/Pipeline';
 import { Application } from '@/Foundation/Application';
 import { resolveExceptionHandler } from '@/Foundation/Exceptions';
@@ -31,8 +32,35 @@ export class Kernel {
   /**
    * Handle an incoming HTTP request
    * Laravel: $kernel->handle($request)
+   *
+   * Laravel gets request isolation from process isolation: each request boots
+   * a fresh scoped log-context Repository. One Node server serves many live
+   * requests at once, so the kernel wraps the entire request (routing,
+   * middleware, exception handling included) in a fresh log-context async
+   * scope instead: values added during the request are visible to everything
+   * the request does - logging, queued dispatches - and are dropped when it
+   * finishes, so concurrent and subsequent requests never observe them.
    */
   async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const context = this.logContext();
+
+    return context ? context.scope(() => this.handleWithinContext(req, res)) : this.handleWithinContext(req, res);
+  }
+
+  /**
+   * The log-context repository the kernel opens a request scope with, when
+   * ContextServiceProvider is registered. Type-only contract dependency, so
+   * Foundation never imports the Log subsystem at runtime.
+   */
+  private logContext(): ContextRepositoryContract | null {
+    if (!this.app.bound('log.context')) {
+      return null;
+    }
+
+    return this.app.make<ContextRepositoryContract>('log.context');
+  }
+
+  private async handleWithinContext(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const request = new Request(req);
     const response = new Response(res);
 

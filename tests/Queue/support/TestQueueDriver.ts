@@ -35,7 +35,7 @@ export class TestQueueDriver implements QueueDriver {
   }
 
   async push(job: Job, queue?: string): Promise<string> {
-    const payload = JobPayload.create(job);
+    const payload = await JobPayload.create(job);
     const now = Math.floor(Date.now() / 1000);
 
     this.jobs.push({

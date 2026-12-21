@@ -64,6 +64,22 @@ export interface LogRecord {
 }
 
 /**
+ * A record transformation applied between the logger and the handler - the
+ * Monolog "processor" seam. Processors receive the finished record and return
+ * the record that should be handled (returning the input unchanged is fine).
+ * Either a plain function (Monolog's callable processors) or an object with a
+ * `process` method (the ContextLogProcessor contract) can be installed.
+ * Laravel: callable pushed via Monolog\Logger::pushProcessor
+ */
+export type LogProcessorFunction = (record: LogRecord) => LogRecord;
+
+export interface LogProcessorObject {
+  process(record: LogRecord): LogRecord;
+}
+
+export type LogProcessor = LogProcessorFunction | LogProcessorObject;
+
+/**
  * Where formatted log lines go: files, stderr, nowhere, or other handlers.
  * Laravel: Monolog\Handler\HandlerInterface
  */

@@ -63,6 +63,13 @@ describe('Clock helpers', () => {
     expect(Date.now()).toBe(first);
   });
 
+  it('freezeTime accepts an exact instant with no drift', () => {
+    freezeTime('2032-02-02T02:02:02.000Z');
+
+    expect(Date.now()).toBe(Date.parse('2032-02-02T02:02:02.000Z'));
+    expect(new Date().getTime()).toBe(Date.parse('2032-02-02T02:02:02.000Z'));
+  });
+
   it('travelBack restores the real Date', () => {
     const original = Date;
 

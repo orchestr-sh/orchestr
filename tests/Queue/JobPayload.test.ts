@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { JobPayload } from '@/Queue/JobPayload';
 import { Job } from '@/Queue/Job';
+import { JobPayload } from '@/Queue/JobPayload';
 
 class TestPayloadJob extends Job {
   public tries = 3;
@@ -16,9 +16,9 @@ class TestPayloadJob extends Job {
 
 describe('JobPayload', () => {
   describe('create()', () => {
-    it('creates payload from job', () => {
+    it('creates payload from job', async () => {
       const job = new TestPayloadJob(42);
-      const payload = JobPayload.create(job);
+      const payload = await JobPayload.create(job);
 
       expect(payload.uuid).toBe(job.uuid);
       expect(payload.displayName).toBe('TestPayloadJob');
@@ -32,35 +32,35 @@ describe('JobPayload', () => {
       expect(payload.pushedAt).toBeDefined();
     });
 
-    it('includes job data', () => {
+    it('includes job data', async () => {
       const job = new TestPayloadJob(42);
-      const payload = JobPayload.create(job);
+      const payload = await JobPayload.create(job);
       expect(payload.data).toBeDefined();
       expect(payload.data._class).toBe('TestPayloadJob');
     });
 
-    it('handles null optional fields', () => {
+    it('handles null optional fields', async () => {
       const job = new TestPayloadJob(1);
       job.maxExceptions = undefined;
       job.retryUntil = undefined;
-      const payload = JobPayload.create(job);
+      const payload = await JobPayload.create(job);
       expect(payload.maxExceptions).toBeNull();
       expect(payload.retryUntil).toBeNull();
     });
 
-    it('serializes retryUntil as timestamp', () => {
+    it('serializes retryUntil as timestamp', async () => {
       const job = new TestPayloadJob(1);
       const date = new Date('2024-06-15T12:00:00Z');
       job.retryUntil = date;
-      const payload = JobPayload.create(job);
+      const payload = await JobPayload.create(job);
       expect(payload.retryUntil).toBe(date.getTime());
     });
   });
 
   describe('serialize() / deserialize()', () => {
-    it('round-trips through JSON', () => {
+    it('round-trips through JSON', async () => {
       const job = new TestPayloadJob(42);
-      const payload = JobPayload.create(job);
+      const payload = await JobPayload.create(job);
       const serialized = JobPayload.serialize(payload);
       const deserialized = JobPayload.deserialize(serialized);
 
@@ -70,8 +70,8 @@ describe('JobPayload', () => {
       expect(deserialized.timeout).toBe(payload.timeout);
     });
 
-    it('serialize produces valid JSON string', () => {
-      const payload = JobPayload.create(new TestPayloadJob(1));
+    it('serialize produces valid JSON string', async () => {
+      const payload = await JobPayload.create(new TestPayloadJob(1));
       const serialized = JobPayload.serialize(payload);
       expect(() => JSON.parse(serialized)).not.toThrow();
     });

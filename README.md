@@ -25,6 +25,7 @@ Requires Node `^22.18.0 || >=24.0.0` and TypeScript `>=5`.
 - [API Resources](#api-resources)
 - [Exception Handling](#exception-handling)
 - [Session & CSRF Protection](#session--csrf-protection)
+- [Log Context](#log-context)
 - [Hashing & Encryption](#hashing--encryption)
 - [Signed URLs](#signed-urls)
 - [Authentication](#authentication)
@@ -1921,6 +1922,93 @@ EncryptCookies.flushState(); // drop static exclusions + serialisation state (te
 `EncryptCookies.serialize(true)` switches payloads onto the encrypter's
 serialisation layer, so array-style cookies decrypt member by member with
 each member validated under its `name[index]` identity.
+
+## Log Context
+
+Laravel's [log context](https://laravel.com/docs/12.x/context) attaches
+shared, request-scoped metadata (`request_id`, `user_id`, ...) that every log
+record picks up automatically and every queued job inherits. Orchestr ships the
+same `Illuminate\Log\Context` API - but a Node server runs many requests at
+once in one process, so the repository's state lives in **async scopes**
+(`node:async_hooks.AsyncLocalStorage`) instead of process-global mutable data.
+Register the provider and the whole framework follows:
+
+```typescript
+import { ContextServiceProvider } from '@orchestr-sh/orchestr';
+
+app.register(ContextServiceProvider);
+await app.boot();
+```
+
+Add values through the `Context` facade or the `context()` helper. The HTTP
+kernel wraps every request (routing, middleware, and exception handling) in a
+fresh scope, and the one log processor merges the context into every record:
+
+```typescript
+import { Context } from '@orchestr-sh/orchestr/Facades';
+
+// inside a route or middleware of the running request
+Context.add('request_id', crypto.randomUUID());
+Context.add({ user_id: user.id, tenant: 'acme' });
+
+logger.info('user signed in'); // record.context carries request_id + the rest
+```
+
+Precedence is fixed and documented: **call-site context > logger `withContext()`
+> context repository** - ambient values fill records but never overwrite what
+the application explicitly passed.
+
+Sensitive values belong in the hidden bag. They are absent from `all()`, from
+log records, and from error messages, and only the explicit `*Hidden` APIs see
+them:
+
+```typescript
+Context.addHidden('api_key', apiKey);
+
+Context.all(); // never includes api_key
+Context.getHidden('api_key');
+Context.hasHidden('api_key');
+Context.onlyHidden(['api_key']);
+```
+
+The full bag surface mirrors Laravel: `has`/`missing`, `all`, `get`, `pull`,
+`only`, `except`, `add`, `addIf`, `remember`, `forget`, stack operations
+(`push`/`pop`/`stackContains`), and counters (`increment`/`decrement`) - each
+with its hidden variant (`addHidden`, `getHidden`, `pushHidden`,
+`hiddenStackContains`, ...). `flush()` clears the current scope and
+`isEmpty()` checks both bags.
+
+`scope()` runs a callback with temporary values and restores everything - on
+return, on throw, and on rejected promises - while concurrent scopes stay
+isolated from each other:
+
+```typescript
+await Context.scope(
+  async () => {
+    Context.add('step', 'checkout');
+    await processCart(); // logs inside see step=checkout
+  },
+  { step: 'placeholder' },
+  { internal_token: token }
+);
+```
+
+Queued jobs carry the dispatching context with them: the provider snapshots it
+into the job payload (the `illuminate:log:context` key, through Laravel's
+`createPayloadUsing` seam), and the worker restores that snapshot **for that
+job only** - later jobs dispatched without it start clean, and nothing leaks
+back into the worker. Values must be JSON-safe; closures are rejected rather
+than serialized.
+
+The `ContextDehydrating` / `ContextHydrated` events hook the round trip, and
+hydration failures can be rescued:
+
+```typescript
+Context.dehydrating((outbound) => outbound.add('dispatched_via', 'api'));
+Context.hydrated((restored) => restored.addIf('user_id', restored.getHidden('user_id')));
+
+Context.handleUnserializeExceptionsUsing((error, key, value, hidden) => null);
+```
 
 ## Hashing & Encryption
 
@@ -4698,6 +4786,7 @@ npx orchestr deploy:rollback              # point the project back to the previo
 - ✅ Model Lifecycle Events
 - ✅ Event Testing (Fakes & Assertions)
 - ✅ Queue System (Jobs, Chains, Batches, Workers, Redis driver, Unique jobs, Testing fakes)
+- ✅ Log Context (`Context` facade / `context()` helper - async-scoped repository with Laravel's normal + hidden bag operations, one log processor merging context into every record, `scope()` restoration across return/throw/reject, per-request context in the HTTP kernel, and queued-job context hydration + flush)
 - ✅ Cache System (Tags, Locks, Flexible Caching, Redis store, Cache events)
 - ✅ Task Scheduling (cron parser, closures/commands/jobs/shell, overlap & one-server cache locks)
 - ✅ View System (Templates, Layouts, Directives)

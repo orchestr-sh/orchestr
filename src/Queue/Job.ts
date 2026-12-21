@@ -33,6 +33,7 @@
 
 import { randomUUID } from 'crypto';
 import type { QueueableJob } from './Contracts/QueueableJob';
+import type { JobPayloadData } from './JobPayload';
 import type { JobMiddleware } from './Middleware/JobMiddleware';
 
 export abstract class Job implements QueueableJob {
@@ -100,6 +101,24 @@ export abstract class Job implements QueueableJob {
    * Internal: the number of times the job has been attempted
    */
   public attempts: number = 0;
+
+  /**
+   * Internal: the decoded queue payload this instance was restored from, set
+   * by the worker (or the sync driver) before the job runs. Underscore-prefixed,
+   * so `toJSON` never re-serializes it.
+   * Laravel: Illuminate\Queue\Jobs\Job::$rawPayload
+   */
+  public _payload?: JobPayloadData;
+
+  /**
+   * The decoded queue payload this job is running from, or null for jobs that
+   * were never pushed through a driver. Queue-context hydration reads the
+   * serialized log context back out of it.
+   * Laravel: Illuminate\Queue\Jobs\Job::payload()
+   */
+  payload(): JobPayloadData | null {
+    return this._payload ?? null;
+  }
 
   /**
    * Internal: whether the job has been deleted

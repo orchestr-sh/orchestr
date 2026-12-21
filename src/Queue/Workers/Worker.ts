@@ -8,13 +8,18 @@
  * Mirrors Laravel's Illuminate\Queue\Worker.
  */
 
+import type { DispatcherContract } from '@/Events/Contracts/Dispatcher';
+import type { Event } from '@/Events/Event';
 import type { Application } from '@/Foundation/Application';
+import type { ContextRepositoryContract } from '@/Log/Context/Contracts/ContextRepository';
 import type { QueueDriver, QueueDriverJob } from '@/Queue/Contracts/QueueDriver';
 import type { FailedJobProvider } from '@/Queue/Failed/FailedJobProvider';
 import type { Job } from '@/Queue/Job';
 import type { JobMiddleware } from '@/Queue/Middleware/JobMiddleware';
 import type { QueueManager } from '@/Queue/QueueManager';
 import type { UniqueLockToken } from '@/Queue/UniqueLock';
+import { JobProcessed } from '@/Queue/Events/JobProcessed';
+import { JobProcessing } from '@/Queue/Events/JobProcessing';
 import { TimeoutExceededException } from '@/Queue/Exceptions/TimeoutExceededException';
 import { JobPayload, type JobPayloadData } from '@/Queue/JobPayload';
 import { UniqueLock } from '@/Queue/UniqueLock';
@@ -166,56 +171,76 @@ export class Worker {
     job.uuid = payload.uuid;
     job.attempts = rawJob.attempts;
 
-    // ShouldBeUniqueUntilProcessing: the lock is released as soon as the
-    // job is popped, before it runs, so a new copy may be queued again.
-    if (payload.uniqueUntilProcessing && payload.lockKey && payload.lockOwner) {
-      await this.releaseUniqueLock({ key: payload.lockKey, owner: payload.lockOwner });
-    }
+    // Laravel: JobProcessing listeners (ContextServiceProvider) read the
+    // serialized log context back out of the decoded payload via the job.
+    job._payload = payload;
 
-    // Determine max tries
-    const maxTries = job.tries ?? options.tries;
+    // The job's whole lifecycle - events, middleware, retries bookkeeping -
+    // runs inside its own async context scope: the hydrated dispatching
+    // context is visible only here, and the scope's bag is dropped (flushed)
+    // when the job finishes, so the next job never inherits it.
+    const context = this.logContext();
 
-    // Fire before callbacks
-    this.manager.fireBeforeCallbacks(connectionName, job);
+    const work = async (): Promise<void> => {
+      // Laravel: Worker::raiseBeforeJobEvent()
+      await this.fireEvent(new JobProcessing(connectionName, job));
 
-    try {
-      // Run through middleware pipeline
-      await this.runJobWithMiddleware(job, options);
-
-      // Check if the job was released back to the queue
-      if (job.isReleased()) {
-        await driver.release(rawJob.id, job.getReleaseDelay());
-        return;
+      // ShouldBeUniqueUntilProcessing: the lock is released as soon as the
+      // job is popped, before it runs, so a new copy may be queued again.
+      if (payload.uniqueUntilProcessing && payload.lockKey && payload.lockOwner) {
+        await this.releaseUniqueLock({ key: payload.lockKey, owner: payload.lockOwner });
       }
 
-      // Check if the job was explicitly deleted
-      if (job.isDeleted()) {
+      // Determine max tries
+      const maxTries = job.tries ?? options.tries;
+
+      // Fire before callbacks
+      this.manager.fireBeforeCallbacks(connectionName, job);
+
+      try {
+        // Run through middleware pipeline
+        await this.runJobWithMiddleware(job, options);
+
+        // Check if the job was released back to the queue
+        if (job.isReleased()) {
+          await driver.release(rawJob.id, job.getReleaseDelay());
+          return;
+        }
+
+        // Check if the job was explicitly deleted
+        if (job.isDeleted()) {
+          await driver.delete(rawJob.id);
+          await this.releaseUniqueLock(this.uniqueLockTokenFor(payload));
+          return;
+        }
+
+        // Job completed successfully
         await driver.delete(rawJob.id);
+
+        // ShouldBeUnique jobs hold their lock until they finish processing
         await this.releaseUniqueLock(this.uniqueLockTokenFor(payload));
-        return;
+
+        // Fire after callbacks
+        this.manager.fireAfterCallbacks(connectionName, job);
+
+        // Laravel: Worker::raiseAfterJobEvent()
+        await this.fireEvent(new JobProcessed(connectionName, job));
+      } catch (error) {
+        if (error instanceof TimeoutExceededException) {
+          // The job ran past its timeout. Its cancellation signal has been
+          // aborted; non-cooperative jobs keep running until the process
+          // exits (see executeWithTimeout), so the job is marked failed here
+          // to keep it from occupying the queue a second time.
+          this.manager.fireFailingCallbacks(connectionName, job, error);
+          await this.failJob(connectionName, driver, rawJob, job, payload, error);
+          return;
+        }
+
+        await this.handleJobException(connectionName, driver, rawJob, job, payload, maxTries, error as Error);
       }
+    };
 
-      // Job completed successfully
-      await driver.delete(rawJob.id);
-
-      // ShouldBeUnique jobs hold their lock until they finish processing
-      await this.releaseUniqueLock(this.uniqueLockTokenFor(payload));
-
-      // Fire after callbacks
-      this.manager.fireAfterCallbacks(connectionName, job);
-    } catch (error) {
-      if (error instanceof TimeoutExceededException) {
-        // The job ran past its timeout. Its cancellation signal has been
-        // aborted; non-cooperative jobs keep running until the process
-        // exits (see executeWithTimeout), so the job is marked failed here
-        // to keep it from occupying the queue a second time.
-        this.manager.fireFailingCallbacks(connectionName, job, error);
-        await this.failJob(connectionName, driver, rawJob, job, payload, error);
-        return;
-      }
-
-      await this.handleJobException(connectionName, driver, rawJob, job, payload, maxTries, error as Error);
-    }
+    return context ? context.scope(work) : work();
   }
 
   /**
@@ -429,6 +454,32 @@ export class Worker {
     this.uniqueLock ??= new UniqueLock(this.app);
 
     await this.uniqueLock.release(token);
+  }
+
+  /**
+   * Dispatch a queue event through the application's event dispatcher when
+   * one is bound; workers driving a bare container stay silent.
+   * Laravel: Worker::raiseBeforeJobEvent() / raiseAfterJobEvent()
+   */
+  protected async fireEvent(event: Event): Promise<void> {
+    if (!this.app.bound('events')) {
+      return;
+    }
+
+    await this.app.make<DispatcherContract>('events').dispatch(event);
+  }
+
+  /**
+   * The shared log-context repository, when ContextServiceProvider is
+   * registered. The Worker depends on the contract type only, keeping the
+   * Queue subsystem free of Log imports at runtime.
+   */
+  protected logContext(): ContextRepositoryContract | null {
+    if (!this.app.bound('log.context')) {
+      return null;
+    }
+
+    return this.app.make<ContextRepositoryContract>('log.context');
   }
 
   /**

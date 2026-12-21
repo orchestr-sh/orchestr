@@ -28,7 +28,7 @@ import { Response } from '@/Routing/Response';
 import { Router } from '@/Routing/Router';
 import { Facade } from '@/Support/Facade';
 import { cookie } from '@/Support/helpers';
-import { freezeTime, travelBack, travelTo } from '@/Testing/Clock';
+import { freezeTime, travelBack } from '@/Testing/Clock';
 
 interface Harness {
   app: Application;
@@ -173,8 +173,7 @@ describe('AddQueuedCookiesToResponse', () => {
   });
 
   it('writes direct and queued cookies through the same rules, keeping both (AC)', async () => {
-    travelTo('2026-06-01T12:00:00.000Z');
-    freezeTime();
+    freezeTime('2026-06-01T12:00:00.000Z');
 
     const { router, request } = await cookieApp();
 
