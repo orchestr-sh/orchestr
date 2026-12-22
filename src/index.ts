@@ -1138,6 +1138,55 @@ export { PathTraversalException } from './Filesystem/PathTraversalException';
 export type { Disk, Uploadable } from './Filesystem/Contracts/Disk';
 export type { FilesystemAdapter, WriteOptions } from './Filesystem/Contracts/FilesystemAdapter';
 
+// Image Processing (Illuminate\Image)
+export { Image } from './Image/Image';
+export type { ImageInput, ImageHandleOptions } from './Image/Image';
+export { ImageManager, IMAGE_DEFAULTS, defaultImageManager } from './Image/ImageManager';
+export type { ImageConfig, ImageDriverFactory } from './Image/ImageManager';
+export { ImagePipeline, IMAGE_LIMIT_DEFAULTS } from './Image/ImagePipeline';
+export type { ImageLimits } from './Image/ImagePipeline';
+export { ImageOutputOptions, DEFAULT_OUTPUT_QUALITY, normalizeOutputFormat } from './Image/ImageOutputOptions';
+export type { ImageOutputOptionsInput, ImageMetadataMode } from './Image/ImageOutputOptions';
+export { ImageResponse } from './Image/ImageResponse';
+export { ImageServiceProvider } from './Image/ImageServiceProvider';
+export { SharpDriver, loadSharpModule } from './Image/Drivers/SharpDriver';
+export type { SharpDriverConfig, SharpModule, SharpModuleLoader } from './Image/Drivers/SharpDriver';
+export type { ImageDriver, ImageStep } from './Image/Contracts/ImageDriver';
+export { IMAGE_INPUT_FORMATS, IMAGE_OUTPUT_FORMATS, IMAGE_MIME_TYPES, isImageOutputFormat } from './Image/Types';
+export type { ImageFormatName, ImageInputFormat, ImageMetadata, ImageOutputFormat, ImageSize } from './Image/Types';
+export { COVER_POSITIONS } from './Image/Support/validate';
+export type { CoverPosition } from './Image/Support/validate';
+export { detectInputFormat } from './Image/Support/detectFormat';
+export {
+  registerTransformation,
+  createTransformation,
+  registeredTransformations,
+  ResizeTransformation,
+  ScaleTransformation,
+  CropTransformation,
+  CoverTransformation,
+  ContainTransformation,
+  OrientTransformation,
+  RotateTransformation,
+  FlipHorizontallyTransformation,
+  FlipVerticallyTransformation,
+  GrayscaleTransformation,
+  BlurTransformation,
+  SharpenTransformation,
+  MAX_BLUR_AMOUNT,
+  MAX_SHARPEN_AMOUNT,
+} from './Image/Transformations';
+export type { ImageTransformation, TransformationFactory } from './Image/Transformations';
+export { ImageException } from './Image/Exceptions/ImageException';
+export { InvalidImageSourceException } from './Image/Exceptions/InvalidImageSourceException';
+export { ImageSizeExceededException } from './Image/Exceptions/ImageSizeExceededException';
+export { InvalidTransformationException } from './Image/Exceptions/InvalidTransformationException';
+export { InvalidOutputOptionsException } from './Image/Exceptions/InvalidOutputOptionsException';
+export { UnsupportedTransformationException } from './Image/Exceptions/UnsupportedTransformationException';
+export { DriverNotFoundException } from './Image/Exceptions/DriverNotFoundException';
+export { ImageDriverUnavailableException } from './Image/Exceptions/ImageDriverUnavailableException';
+export { Image as ImageFacade } from './Facades/Image';
+
 // Hashing
 export { HashManager, HASHING_DEFAULTS } from './Hashing/HashManager';
 export type { HashingConfig, HasherFactory } from './Hashing/HashManager';
