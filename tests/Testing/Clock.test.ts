@@ -29,7 +29,17 @@ describe('Clock helpers', () => {
 
     expect(Date.now()).toBeGreaterThanOrEqual(target.getTime());
     expect(Date.now()).toBeLessThan(target.getTime() + 5000);
-    expect(new Date().getTime()).toBe(Date.now());
+
+    // Time is flowing, so consecutive reads may straddle a millisecond
+    // boundary: bracket the `new Date()` read between `Date.now()`
+    // snapshots to prove both consult the same travelled clock without
+    // demanding exact equality across a tick.
+    const before = Date.now();
+    const fromConstructor = new Date().getTime();
+    expect(fromConstructor).toBeGreaterThanOrEqual(target.getTime());
+    expect(fromConstructor).toBeGreaterThanOrEqual(before);
+    expect(fromConstructor).toBeLessThanOrEqual(Date.now());
+
     expect(new Date() instanceof Date).toBe(true);
   });
 
