@@ -332,6 +332,34 @@ export { resolveCurrentRequestUsing, currentRequestPath, currentRequestQuery } f
 // Http Resources
 export { JsonResource, ResourceCollection, AnonymousResourceCollection, MISSING_VALUE } from './Http/Resources';
 
+// Http Resources - JSON:API
+export {
+  JsonApiResource,
+  AnonymousResourceCollection as JsonApiResourceCollection,
+  JsonApiRequest,
+  RelationResolver,
+  UNLOADED_RELATION,
+  ResourceIdentificationException,
+  JsonApiQueryException,
+  JsonApiNotAcceptableException,
+  JSON_API_MEDIA_TYPE,
+  configureJsonApi,
+  resetJsonApiConfiguration,
+} from './Http/Resources/JsonApi';
+export type {
+  JsonApiConfiguration,
+  JsonApiDocument,
+  JsonApiObject,
+  JsonApiResourceClass,
+  RelationshipData,
+  RelationshipDeclaration,
+  RelationshipDeclarations,
+  RelationshipObject,
+  ResourceIdentifier,
+  ResourceObject,
+  SortField,
+} from './Http/Resources/JsonApi';
+
 // Http Client (Illuminate\Http\Client)
 export { Factory as HttpFactory, defaultFactory } from './Http/Client/Factory';
 export type { FakeStubMap, RecordedMatcher, RequestResponsePair } from './Http/Client/Factory';

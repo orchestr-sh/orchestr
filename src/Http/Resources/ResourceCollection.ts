@@ -69,6 +69,22 @@ export class ResourceCollection extends JsonResource {
   }
 
   /**
+   * The resource class items are mapped through, read off the static
+   * declaration (anonymous collections override this per instance)
+   */
+  public collects(): (new (item: any) => JsonResource) | null {
+    return this.collectsWith();
+  }
+
+  /**
+   * The underlying items of the wrapped value, as a collection: a paginator
+   * hands over its page, collections and arrays pass through
+   */
+  public items(): Collection<any> {
+    return this.resolveItems();
+  }
+
+  /**
    * The paginator behind this collection, if it wraps one
    */
   protected paginated(): AbstractPaginator<any> | CursorPaginator<any> | null {

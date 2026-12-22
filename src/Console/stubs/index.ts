@@ -20,6 +20,7 @@ import exceptionStub from './exception.stub';
 import factoryPendingStub from './factory-pending.stub';
 import factoryStub from './factory.stub';
 import interfaceStub from './interface.stub';
+import jsonApiResourceStub from './json-api-resource.stub';
 import mailStub from './mail.stub';
 import middlewareStub from './middleware.stub';
 import migrationStub from './migration.stub';
@@ -52,6 +53,7 @@ export const BUILT_IN_STUBS: Readonly<Record<string, string>> = {
   factory: factoryStub,
   'factory-pending': factoryPendingStub,
   interface: interfaceStub,
+  'json-api-resource': jsonApiResourceStub,
   mail: mailStub,
   middleware: middlewareStub,
   migration: migrationStub,

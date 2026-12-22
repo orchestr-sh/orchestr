@@ -187,7 +187,13 @@ export class Response {
       this.statusCode = statusCode;
     }
 
-    this.header('Content-Type', 'application/json');
+    // An explicitly set Content-Type (a JSON:API response's
+    // application/vnd.api+json, say) survives; json() only supplies the
+    // default when nothing else claimed the header.
+    if (this.responseHeaders['Content-Type'] === undefined) {
+      this.header('Content-Type', 'application/json');
+    }
+
     this.writeHeaders();
 
     this.raw.end(JSON.stringify(data));

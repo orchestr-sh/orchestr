@@ -1797,6 +1797,45 @@ class PostCollection extends ResourceCollection {
 return new PostCollection(posts).response(); // explicit JsonResponse
 ```
 
+### JSON:API Resources
+
+`JsonApiResource` is a sibling layer (Laravel 13's `Illuminate\Http\Resources\JsonApi`) that serialises compliant JSON:API documents without changing anything the plain `JsonResource` does. A resource declares its members - `toId()`, `toType()`, `toAttributes()`, `toRelationships()`, `toLinks()`, `toMeta()` - and the layer renders `{ jsonapi, data, included, links, meta }` under `Content-Type: application/vnd.api+json`.
+
+```typescript
+import { JsonApiResource, JsonApiRequest } from '@orchestr-sh/orchestr';
+
+class UserResource extends JsonApiResource {
+  toType(): string {
+    return 'users';
+  }
+
+  toAttributes(request: JsonApiRequest): Record<string, any> {
+    return { name: this.resource.getAttribute('name') };
+  }
+}
+
+class PostResource extends JsonApiResource {
+  // toId()/toType() may be omitted: ids fall back to getKey() and types to
+  // the class name (PostResource → posts)
+  toAttributes(request: JsonApiRequest): Record<string, any> {
+    return { title: this.resource.getAttribute('title') };
+  }
+
+  toRelationships(request: JsonApiRequest): Record<string, any> {
+    return { author: UserResource };
+  }
+}
+
+return PostResource.collection(paginatedPosts).response(request);
+```
+
+- `data` carries resource objects with `type`, `id`, and `attributes`; relationship values never leak into attributes - declared relationships render as `relationships` identifiers (`{ type, id }`) instead.
+- `?include=author.comments` renders relationship identifiers and one `included` entry per related resource (deduplicated by `type:id`, cycles included, unloaded relations omitted rather than lazy-loaded). Cap nesting with `JsonApiResource.maxRelationshipDepth(n)`; trim attributes per type with `?fields[posts]=title,body` (sparse fieldsets never break identifiers). Unknown include paths and fieldset types raise `JsonApiQueryException` (400).
+- `?sort=-title` is rejected until a resource opts in via `protected sortableFields`; then `resource.sort(request)` hands parsed `{ field, direction }` entries to the query builder.
+- Collection responses expose pagination as JSON:API members: `links: { self, first, prev, next, last }` plus `meta: { current_page, from, to, per_page, ... }` for length-aware and simple paginators, and cursor links/meta for `cursorPaginate()`.
+- `JsonApiResource.configure({ version: '1.4', ext: [...], profile: [...], meta: {...} })` emits the `jsonapi` object and top-level meta; `with()`/`additional()` and the `toDocumentLinks()`/`toDocumentMeta()` hooks fill the same top-level members. Responses that the client's `Accept` header cannot carry raise `JsonApiNotAcceptableException` (406).
+- Scaffold one with `orchestr make:resource PostResource --json-api`.
+
 ## Exception Handling
 
 One `Handler` (bound in the container as `'exceptions'`) reports and renders
@@ -3867,7 +3906,7 @@ All commands run via `npx orchestr` (or `orchestr` when installed globally). The
 | `make:observer <name>` | New observer in `app/Observers` (`--model=Post` to type the hooks) |
 | `make:policy <name>` | New policy in `app/Policies` (`--model=Post` for the model-bound verbs) |
 | `make:factory <name>` | New factory in `database/factories` (`--model=` or the `PostFactory`-pairs-with-`Post` convention) |
-| `make:resource <name>` | New JSON resource in `app/Http/Resources` (`--collection` for a ResourceCollection) |
+| `make:resource <name>` | New JSON resource in `app/Http/Resources` (`--collection` for a ResourceCollection, `--json-api` for a JsonApiResource) |
 | `make:collection <name>` | New ResourceCollection wired to its `<Name>Resource` |
 | `make:rule <name>` | New invokable validation rule in `app/Rules` |
 | `make:command <name>` | New console command in `app/Console/Commands` (`--command=` to name the signature) |
@@ -5518,7 +5557,7 @@ npx orchestr deploy:rollback              # point the project back to the previo
 - ✅ Relationship Existence Queries (`has`, `whereHas`, `whereRelation`, `whereBelongsTo`)
 - ✅ Relationship Aggregates (`withCount`, `withSum`, `withExists`, `loadCount`, ...)
 - ✅ Pagination (length-aware, simple, and cursor/keyset)
-- ✅ API Resources (`JsonResource`, `ResourceCollection`, response wrapping & conditional attributes)
+- ✅ API Resources (`JsonResource`, `ResourceCollection`, response wrapping & conditional attributes) and JSON:API (`JsonApiResource`, includes, sparse fieldsets, pagination members)
 - ✅ Migrations with Schema Builder
 - ✅ Database Seeders
 - ✅ Model Factories (states, sequences, `has`/`for`, Faker adapter)
