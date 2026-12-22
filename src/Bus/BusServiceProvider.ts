@@ -14,7 +14,8 @@
  * `Dispatcher::class` => contract alias chain.
  *
  * Laravel: Illuminate\Bus\BusServiceProvider. Persistent batch repositories
- * (BatchRepository) arrive with ticket 057; bus fakes with ticket 056.
+ * (BatchRepository) arrive with ticket 057; the test double lives in
+ * `Bus.fake()` (Support/Testing/Fakes/BusFake).
  *
  * @example
  * ```typescript

@@ -99,12 +99,10 @@ export class PendingBatch {
   }
 
   /**
-   * Dispatch the batch
+   * Apply the fluent connection/queue options onto every job in the batch.
+   * Shared with PendingBatchFake (DRY).
    */
-  async dispatch(): Promise<Batch> {
-    const manager = this.app.make<QueueManager>('queue');
-
-    // Apply connection/queue to all jobs
+  protected applyRouting(): void {
     for (const job of this.jobs) {
       if (this._connection) {
         job.connection = this._connection;
@@ -113,6 +111,16 @@ export class PendingBatch {
         job.queue = this._queue;
       }
     }
+  }
+
+  /**
+   * Dispatch the batch
+   */
+  async dispatch(): Promise<Batch> {
+    const manager = this.app.make<QueueManager>('queue');
+
+    // Apply connection/queue to all jobs
+    this.applyRouting();
 
     // Create batch instance
     const batch = new Batch(manager, this._name, this.jobs.length, {

@@ -3255,6 +3255,7 @@ assertions, and the TestCase restores them automatically:
 
 ```typescript
 const queue = this.fakeQueue();      // Queue.fake(): assertPushed, assertNotPushed...
+const bus = this.fakeBus();          // Bus.fake(): assertDispatched per channel, assertChained, assertBatched...
 const events = this.fakeEvents();    // Event.fake(): assertDispatched...
 const http = this.fakeHttp({ 'https://api.example.com/*': { ok: true } }); // stubs fetch
 const mail = this.fakeMail();        // Mail.fake(): assertSent / assertSentTo / assertQueued...
@@ -3264,7 +3265,7 @@ const cache = this.fakeCache();      // Cache.fake(): every store is an array st
 const processes = this.fakeProcesses({ 'git *': Process.result('ok') }); // no children spawn
 ```
 
-`Queue.fake()`, `Event.fake()`, `Storage.fake()`, `Cache.fake()`,
+`Queue.fake()`, `Bus.fake()`, `Event.fake()`, `Storage.fake()`, `Cache.fake()`,
 `Mail.fake()`, `Notification.fake()` and `Process.fake()` are also available
 straight off the facades, and `Http` - whose outbound subsystem is still on
 its way - is exported from the testing module until it lands.
@@ -4151,6 +4152,54 @@ Bus.pipeThrough([
   },
 ]);
 ```
+
+### Faking the Command Bus
+
+`Bus.fake()` swaps the command bus for a recorder: handlers never run and no
+job reaches a queue driver, while every dispatch is recorded per channel -
+queued (`dispatch()` of queueable commands, `dispatchToQueue()`, chain heads),
+sync (`dispatchSync()`, `dispatchNow()`, in-process plain commands),
+after-response and after-commit:
+
+```typescript
+import { Bus } from '@orchestr-sh/orchestr';
+
+const bus = Bus.fake();
+
+await Bus.dispatch(new ProcessPodcast(podcastId));
+await Bus.dispatchSync(new UpdatePodcast(podcastId));
+Bus.dispatchAfterResponse(new SendReceipt(orderId));
+await Bus.dispatchAfterCommit(new AuditLog(entry));
+
+bus.assertDispatched(ProcessPodcast); // any channel
+bus.assertDispatchedToQueue(ProcessPodcast, (job) => job.podcastId === podcastId);
+bus.assertDispatchedSync(UpdatePodcast);
+bus.assertDispatchedAfterResponse(SendReceipt);
+bus.assertDispatchedAfterCommit(AuditLog);
+bus.assertDispatchedTimes(UpdatePodcast, 1);
+bus.assertNotDispatched(DeletePodcast);
+bus.assertNothingDispatched(); // throws - dispatches were recorded
+
+// Chains and batches record membership/order without queue or database work
+await Bus.chain([new StartJob(id), new OptimizeJob(id), new ReleaseJob(id)]).dispatch();
+bus.assertChained([StartJob, OptimizeJob, ReleaseJob]);
+
+await Bus.batch([new ImportRow(1), new ImportRow(2)]).name('imports').dispatch();
+bus.assertBatched([ImportRow, ImportRow]); // or a (batch) => boolean predicate
+bus.assertBatchedJob(ImportRow, 2);
+bus.assertBatchCount(1);
+
+// Selective faking, restore the real dispatcher, or clear the recordings
+Bus.fake([ProcessPodcast]);          // only fakes the listed commands
+Bus.fakeExcept([AuditLog]);          // fakes everything but the listed ones
+Bus.restoreFake();                   // real dispatching again (or bus.restore())
+Bus.fake().reset();                  // keep faking, discard the recordings
+```
+
+The assertions are also available on the facade after `Bus.fake()`
+(`Bus.assertDispatched(...)` etc.), and `Bus.fakeFor(async (bus) => ...)`
+scopes the fake to a callback. Faking the bus leaves the `queue` service -
+including an active `Queue.fake()` - untouched.
 
 ### Job Middleware
 

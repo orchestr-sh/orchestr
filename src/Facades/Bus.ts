@@ -54,8 +54,11 @@ import type { PendingBatch } from '@/Queue/Batching/PendingBatch';
 import type { Job } from '@/Queue/Job';
 import type { PendingChain } from '@/Queue/PendingChain';
 import type { QueueManager } from '@/Queue/QueueManager';
+import type { FakeMatcher } from '@/Support/Testing/Fakes/matchers';
+import type { PendingBatchFake } from '@/Support/Testing/Fakes/PendingBatchFake';
 import { Dispatcher } from '@/Bus/Dispatcher';
 import { Facade } from '@/Support/Facade';
+import { BusFake } from '@/Support/Testing/Fakes/BusFake';
 
 class BusFacadeClass extends Facade {
   protected static getFacadeAccessor(): string {
@@ -79,6 +82,226 @@ class BusFacadeClass extends Facade {
     }
 
     return app.make<Dispatcher>('bus');
+  }
+
+  /**
+   * Fake the command bus for testing
+   *
+   * Replaces the `bus` binding with a BusFake that records dispatches on every
+   * channel (queued, sync, after-response, after-commit) instead of running
+   * handlers or pushing jobs, and answers Laravel-style assertions. Only the
+   * bus is swapped: the `queue` service and any active `Queue.fake()` are left
+   * untouched.
+   *
+   * @param commands - Optional list of commands (class, name or predicate) to
+   *                   intercept; everything else still dispatches for real.
+   *                   When omitted, everything is faked.
+   * @returns BusFake instance for making assertions
+   *
+   * @example
+   * ```typescript
+   * const bus = Bus.fake();
+   *
+   * await Bus.dispatch(new ProcessPodcast(1));
+   *
+   * bus.assertDispatched(ProcessPodcast);
+   * bus.assertDispatchedToQueue(ProcessPodcast);
+   * ```
+   */
+  static fake(commands?: FakeMatcher[]): BusFake {
+    const app = this.getFacadeApplication();
+    const fake = new BusFake(this.realDispatcher(), app);
+
+    if (commands && commands.length > 0) {
+      fake.setFakedCommands(commands);
+    }
+
+    app.instance('bus', fake as unknown as Dispatcher);
+
+    // Drop any cached facade root so subsequent Bus.* calls resolve the fake.
+    this.clearResolvedInstance(this.getFacadeAccessor());
+
+    return fake;
+  }
+
+  /**
+   * Fake the command bus except for the given commands, which keep dispatching
+   * through the real dispatcher.
+   * Laravel: Bus::fake()->except($jobs)
+   */
+  static fakeExcept(commands: FakeMatcher[]): BusFake {
+    const app = this.getFacadeApplication();
+    const fake = new BusFake(this.realDispatcher(), app);
+
+    fake.setExceptedCommands(commands);
+
+    app.instance('bus', fake as unknown as Dispatcher);
+    this.clearResolvedInstance(this.getFacadeAccessor());
+
+    return fake;
+  }
+
+  /**
+   * Fake commands only for the duration of a callback, then restore the real
+   * dispatcher (same lifecycle as Event.fakeFor).
+   */
+  static async fakeFor<T>(callback: (fake: BusFake) => T | Promise<T>): Promise<[T, BusFake]> {
+    const fake = this.fake();
+
+    try {
+      const result = await callback(fake);
+
+      return [result, fake];
+    } finally {
+      this.restoreFake();
+    }
+  }
+
+  /**
+   * The real dispatcher the fake wraps: the bound `bus` service, unwrapped
+   * when a previous fake is still installed, so repeated `Bus.fake()` calls
+   * never stack fakes around each other.
+   */
+  private static realDispatcher(): Dispatcher {
+    const app = this.getFacadeApplication() as Application | undefined;
+    const current = app && app.bound('bus') ? app.make<object>('bus') : undefined;
+
+    if (current instanceof BusFake) {
+      return current.dispatcher as unknown as Dispatcher;
+    }
+
+    return this.dispatcher();
+  }
+
+  /**
+   * Stop faking commands and restore the real dispatcher on the `bus` binding.
+   */
+  static restoreFake(): void {
+    const app = this.getFacadeApplication();
+    const current = app.bound('bus') ? app.make<object>('bus') : undefined;
+
+    if (current instanceof BusFake) {
+      current.restore();
+    } else {
+      this.clearResolvedInstance(this.getFacadeAccessor());
+    }
+  }
+
+  /**
+   * Check if the command bus is currently faked
+   */
+  static isFaked(): boolean {
+    try {
+      const app = this.getFacadeApplication();
+
+      return app.bound('bus') && app.make<object>('bus') instanceof BusFake;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  /**
+   * The fake instance behind the facade
+   *
+   * @throws Error if Bus.fake() hasn't been called
+   */
+  protected static getFakeInstance(): BusFake {
+    const app = this.getFacadeApplication();
+    const instance = app.bound('bus') ? app.make<BusFake>('bus') : undefined;
+
+    if (!(instance instanceof BusFake)) {
+      throw new Error('Bus facade is not faked. Call Bus.fake() before making assertions.');
+    }
+
+    return instance;
+  }
+
+  // ==================== Assertion delegates ====================
+  // Thin forwards onto the installed BusFake, mirroring the Event facade.
+
+  /**
+   * Assert a command was dispatched on any channel (Bus.fake() required)
+   */
+  static assertDispatched(command: FakeMatcher, callback?: (command: any) => boolean): void {
+    this.getFakeInstance().assertDispatched(command, callback);
+  }
+
+  /**
+   * Assert a command was dispatched a specific number of times, across channels
+   */
+  static assertDispatchedTimes(command: FakeMatcher, times: number = 1): void {
+    this.getFakeInstance().assertDispatchedTimes(command, times);
+  }
+
+  /**
+   * Assert a command was explicitly dispatched synchronously
+   */
+  static assertDispatchedSync(command: FakeMatcher, callback?: (command: any) => boolean): void {
+    this.getFakeInstance().assertDispatchedSync(command, callback);
+  }
+
+  /**
+   * Assert a command was queued (dispatch() of a queueable, dispatchToQueue(),
+   * or a chain head)
+   */
+  static assertDispatchedToQueue(command: FakeMatcher, callback?: (command: any) => boolean): void {
+    this.getFakeInstance().assertDispatchedToQueue(command, callback);
+  }
+
+  /**
+   * Assert a command was dispatched after the response was sent
+   */
+  static assertDispatchedAfterResponse(command: FakeMatcher, callback?: (command: any) => boolean): void {
+    this.getFakeInstance().assertDispatchedAfterResponse(command, callback);
+  }
+
+  /**
+   * Assert a command was parked for after-commit dispatch
+   */
+  static assertDispatchedAfterCommit(command: FakeMatcher, callback?: (command: any) => boolean): void {
+    this.getFakeInstance().assertDispatchedAfterCommit(command, callback);
+  }
+
+  /**
+   * Assert a command was NOT dispatched on any channel
+   */
+  static assertNotDispatched(command: FakeMatcher, callback?: (command: any) => boolean): void {
+    this.getFakeInstance().assertNotDispatched(command, callback);
+  }
+
+  /**
+   * Assert no commands were dispatched at all
+   */
+  static assertNothingDispatched(): void {
+    this.getFakeInstance().assertNothingDispatched();
+  }
+
+  /**
+   * Assert a chain of commands was dispatched, in order
+   */
+  static assertChained(expectedChain: FakeMatcher[]): void {
+    this.getFakeInstance().assertChained(expectedChain);
+  }
+
+  /**
+   * Assert a batch of jobs was dispatched
+   */
+  static assertBatched(matcher: FakeMatcher[] | ((batch: PendingBatchFake) => boolean)): void {
+    this.getFakeInstance().assertBatched(matcher);
+  }
+
+  /**
+   * Assert a job was included in a dispatched batch (Laravel 13)
+   */
+  static assertBatchedJob(job: FakeMatcher, callback?: ((command: any) => boolean) | number): void {
+    this.getFakeInstance().assertBatchedJob(job, callback);
+  }
+
+  /**
+   * Assert the number of batches that have been dispatched
+   */
+  static assertBatchCount(count: number): void {
+    this.getFakeInstance().assertBatchCount(count);
   }
 
   /**

@@ -13,13 +13,16 @@ import type { CacheManager } from '@/Cache/CacheManager';
 import type { Factory } from '@/Process/Factory';
 import type { FakeProcessDefinition, FakeProcessHandler } from '@/Process/FakeProcessHandlers';
 import type { BroadcastFake } from '@/Support/Testing/Fakes/BroadcastFake';
+import type { BusFake } from '@/Support/Testing/Fakes/BusFake';
 import type { EventFake } from '@/Support/Testing/Fakes/EventFake';
 import type { HttpFake, StubResponse } from '@/Support/Testing/Fakes/HttpFake';
 import type { MailFake } from '@/Support/Testing/Fakes/MailFake';
+import type { FakeMatcher } from '@/Support/Testing/Fakes/matchers';
 import type { NotificationFake } from '@/Support/Testing/Fakes/NotificationFake';
 import type { QueueFake } from '@/Support/Testing/Fakes/QueueFake';
 import type { StorageFake } from '@/Support/Testing/Fakes/StorageFake';
 import type { TestApplicationConstructor } from '@/Testing/contracts';
+import { Bus } from '@/Facades/Bus';
 import { Cache } from '@/Facades/Cache';
 import { Event } from '@/Facades/Event';
 import { Mail as MailFacade } from '@/Facades/Mail';
@@ -37,6 +40,17 @@ export function InteractsWithFakes<T extends TestApplicationConstructor>(Base: T
      */
     fakeQueue(): QueueFake {
       return Queue.fake();
+    }
+
+    /**
+     * Swap the command bus for its fake: dispatches are recorded per channel
+     * (queued, sync, after-response, after-commit), handlers never run and no
+     * job is pushed. Chains and batches record membership without touching
+     * the queue or the database.
+     * Laravel: Bus::fake()
+     */
+    fakeBus(commands?: FakeMatcher[]): BusFake {
+      return Bus.fake(commands);
     }
 
     /**
