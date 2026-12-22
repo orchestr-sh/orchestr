@@ -812,6 +812,27 @@ export { isShouldQueue } from './Listeners/Contracts/ShouldQueue';
 export type { ShouldQueue } from './Listeners/Contracts/ShouldQueue';
 export type { ShouldQueueAfterCommit } from './Listeners/Contracts/ShouldQueueAfterCommit';
 
+// Bus (command bus)
+export { Dispatcher as BusDispatcher, createDispatcher as createBusDispatcher } from './Bus/Dispatcher';
+export type { BusQueueConnection } from './Bus/Dispatcher';
+export { Mapper as BusMapper } from './Bus/Mapper';
+export type { CommandTarget, HandlerTarget, CommandHandlerPair, CommandHandlerPairs } from './Bus/Mapper';
+export { BusServiceProvider } from './Bus/BusServiceProvider';
+export { isQueueable } from './Bus/Contracts/Queueable';
+export type { Queueable } from './Bus/Contracts/Queueable';
+export { isBatchable } from './Bus/Contracts/Batchable';
+export type { Batchable, BatchReference } from './Bus/Contracts/Batchable';
+export { isSelfHandling } from './Bus/Contracts/SelfHandling';
+export type { SelfHandling } from './Bus/Contracts/SelfHandling';
+export type {
+  BusMiddleware,
+  BusMiddlewareInvokable,
+  BusMiddlewareNext,
+  BusMiddlewarePipe,
+} from './Bus/Contracts/BusMiddleware';
+export type { DispatcherContract as BusDispatcherContract } from './Bus/Contracts/Dispatcher';
+export type { QueueingDispatcherContract as BusQueueingDispatcherContract } from './Bus/Contracts/QueueingDispatcher';
+
 // Cache
 export { CacheManager } from './Cache/CacheManager';
 export type { CacheConfig, StoreConfig, StoreFactory } from './Cache/CacheManager';

@@ -48,6 +48,7 @@
 
 import type { ConcurrencyManager } from '@/Concurrency/ConcurrencyManager';
 import type { ServiceProvider as ServiceProviderContract } from '@/Foundation/ServiceProvider';
+import { BusServiceProvider } from '@/Bus/BusServiceProvider';
 import { CacheServiceProvider } from '@/Cache/CacheServiceProvider';
 import { ConcurrencyServiceProvider, forgetConcurrencyManager } from '@/Concurrency/ConcurrencyServiceProvider';
 import { CookieServiceProvider } from '@/Cookie/CookieServiceProvider';
@@ -162,6 +163,7 @@ export abstract class BaseTestCase {
       MailServiceProvider,
       NotificationServiceProvider,
       QueueServiceProvider,
+      BusServiceProvider,
       SessionServiceProvider,
     ];
   }
