@@ -494,6 +494,12 @@ export const builtInRules: Record<string, RuleDefinition> = {
           : true;
       }
 
+      // Laravel's size of an array is its count (getSize), so
+      // JSON Schema minItems/maxItems flow through this rule too
+      if (Array.isArray(ctx.value) && ctx.value.length < parseInt(minValue)) {
+        return ctx.fail(`The ${ctx.attribute} must have at least ${minValue} items.`);
+      }
+
       if (typeof ctx.value === 'string' && ctx.value.length < parseInt(minValue)) {
         return ctx.fail(`The ${ctx.attribute} must be at least ${minValue} characters.`);
       }
@@ -514,6 +520,10 @@ export const builtInRules: Record<string, RuleDefinition> = {
         return ctx.value.getSize() / 1024 > parseFloat(maxValue)
           ? ctx.fail(`The ${ctx.attribute} may not be greater than ${maxValue} kilobytes.`)
           : true;
+      }
+
+      if (Array.isArray(ctx.value) && ctx.value.length > parseInt(maxValue)) {
+        return ctx.fail(`The ${ctx.attribute} may not have more than ${maxValue} items.`);
       }
 
       if (typeof ctx.value === 'string' && ctx.value.length > parseInt(maxValue)) {
@@ -547,6 +557,10 @@ export const builtInRules: Record<string, RuleDefinition> = {
         return ctx.value.getSize() / 1024 !== parseFloat(sizeValue)
           ? ctx.fail(`The ${ctx.attribute} must be ${sizeValue} kilobytes.`)
           : true;
+      }
+
+      if (Array.isArray(ctx.value) && ctx.value.length !== parseInt(sizeValue)) {
+        return ctx.fail(`The ${ctx.attribute} must have ${sizeValue} items.`);
       }
 
       if (typeof ctx.value === 'string' && ctx.value.length !== parseInt(sizeValue)) {
@@ -964,7 +978,8 @@ export const builtInRules: Record<string, RuleDefinition> = {
   uuid: {
     passes: (ctx) =>
       ctx.value &&
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{4}-[0-9a-f]{12}$/i.test(toString(ctx.value))
+      // RFC-4122 shape: 8-4-4-[89ab]3-12 hex digits (36 characters total)
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(toString(ctx.value))
         ? ctx.fail(`The ${ctx.attribute} must be a valid UUID.`)
         : true,
   },

@@ -141,6 +141,66 @@ interface FieldEntry {
   bindings: string[];
 }
 
+/**
+ * Split a dot-notation attribute path into segments, honouring Laravel's
+ * `\.` escapes (Illuminate\Validation\ValidationRuleParser) so attribute
+ * keys containing literal dots - as derived from JSON Schema property
+ * names by Illuminate\JsonSchema\ValidationRules - resolve to one data
+ * key instead of a nested walk. Segments keep their escape sequences;
+ * `unescapeSegment` turns them into the plain data key when indexing.
+ */
+function splitAttributePath(path: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+
+  for (let index = 0; index < path.length; index++) {
+    const char = path[index];
+
+    if (char === '\\' && path[index + 1] === '.') {
+      current += '\\.';
+      index++;
+      continue;
+    }
+
+    if (char === '.') {
+      segments.push(current);
+      current = '';
+      continue;
+    }
+
+    current += char;
+  }
+
+  segments.push(current);
+
+  return segments;
+}
+
+/**
+ * Turn one attribute path segment back into the plain data key it names.
+ */
+function unescapeSegment(segment: string): string {
+  return segment.includes('\\.') ? segment.replace(/\\\./g, '.') : segment;
+}
+
+/**
+ * Own-key lookup, so attributes like "__proto__" or "constructor" cannot
+ * resolve to prototype-chain members (Laravel's array-key semantics).
+ */
+function ownKey(target: any, key: string): { exists: boolean; value: any } {
+  return Object.prototype.hasOwnProperty.call(target, key)
+    ? { exists: true, value: target[key] }
+    : { exists: false, value: undefined };
+}
+
+/**
+ * Write an own data key, keeping "__proto__" a property instead of
+ * tripping the prototype setter.
+ */
+function assignOwn(target: any, key: string, value: any): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 export class Validator {
   private data: Record<string, any>;
   private rules: ValidationRules;
@@ -379,7 +439,7 @@ export class Validator {
 
     // If no errors for this field, add to validated data (excluded fields
     // never make it into validated(), like Laravel)
-    if (!excluded && !this.errorMessages[entry.field]) {
+    if (!excluded && !ownKey(this.errorMessages, entry.field).exists) {
       this.setValidated(entry.field, value);
     }
   }
@@ -537,7 +597,7 @@ export class Validator {
    * same item
    */
   private resolveWildcards(pattern: string): FieldEntry[] {
-    const segments = pattern.split('.');
+    const segments = splitAttributePath(pattern);
     const results: FieldEntry[] = [];
 
     const walk = (index: number, node: any, parts: string[], bindings: string[]): void => {
@@ -563,7 +623,7 @@ export class Validator {
 
       // Literal segments keep walking even when the key is missing, so
       // `required` fires for `users.0.email` on an item without one
-      walk(index + 1, isNode ? node[segment] : undefined, [...parts, segment], bindings);
+      walk(index + 1, isNode ? ownKey(node, unescapeSegment(segment)).value : undefined, [...parts, segment], bindings);
     };
 
     walk(0, this.data, [], []);
@@ -594,11 +654,13 @@ export class Validator {
    * Get field value from data, supporting dot notation
    */
   private getFieldValue(field: string): any {
-    const keys = field.split('.');
+    const keys = splitAttributePath(field);
     let value: any = this.data;
 
-    for (const key of keys) {
-      if (value && typeof value === 'object' && key in value) {
+    for (const segment of keys) {
+      const key = unescapeSegment(segment);
+
+      if (value && typeof value === 'object' && ownKey(value, key).exists) {
         value = value[key];
       } else {
         return undefined;
@@ -613,11 +675,13 @@ export class Validator {
    * exist with an undefined value, matching Laravel's presence check)
    */
   private hasValue(field: string): boolean {
-    const keys = field.split('.');
+    const keys = splitAttributePath(field);
     let node: any = this.data;
 
-    for (const key of keys) {
-      if (node === undefined || node === null || typeof node !== 'object' || !(key in node)) {
+    for (const segment of keys) {
+      const key = unescapeSegment(segment);
+
+      if (node === undefined || node === null || typeof node !== 'object' || !ownKey(node, key).exists) {
         return false;
       }
 
@@ -633,20 +697,21 @@ export class Validator {
    * (users.0.email => validated().users[0].email)
    */
   private setValidated(path: string, value: any): void {
-    const keys = path.split('.');
+    const keys = splitAttributePath(path).map(unescapeSegment);
     let cursor: any = this.validatedFields;
 
     for (let i = 0; i < keys.length - 1; i++) {
       const key = keys[i];
+      const existing = ownKey(cursor, key).value;
 
-      if (cursor[key] === undefined || cursor[key] === null || typeof cursor[key] !== 'object') {
-        cursor[key] = /^\d+$/.test(keys[i + 1]) ? [] : {};
+      if (existing === undefined || existing === null || typeof existing !== 'object') {
+        assignOwn(cursor, key, /^\d+$/.test(keys[i + 1]) ? [] : {});
       }
 
-      cursor = cursor[key];
+      cursor = ownKey(cursor, key).value;
     }
 
-    cursor[keys[keys.length - 1]] = value;
+    assignOwn(cursor, keys[keys.length - 1], value);
   }
 
   // ---------------------------------------------------------------------
@@ -847,8 +912,8 @@ export class Validator {
    * `$validator->errors()->add($key, $message)`.
    */
   addError(field: string, message: string): void {
-    if (!this.errorMessages[field]) {
-      this.errorMessages[field] = [];
+    if (!ownKey(this.errorMessages, field).exists) {
+      assignOwn(this.errorMessages, field, []);
     }
     this.errorMessages[field].push(message);
   }
