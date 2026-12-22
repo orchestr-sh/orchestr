@@ -3359,7 +3359,7 @@ Everything is import-based; nothing touches `globalThis`:
 
 ### Facades & import names
 
-Facades are container proxies: `Route`, `DB`, `Event`, `Queue`, `Bus`, `Cache`, `Schedule`, `Session`, `Storage`, `Auth`, `Gate`, `Hash`, `Crypt`, `View`, `Mail`, `Http` and `Lang`. They resolve against the application registered via `Facade.setFacadeApplication(app)` - which the framework does inside `RouteServiceProvider.register()` (it also binds the `'router'` that `Route` and URL generation need). So registering `RouteServiceProvider` lights up every facade, and apps that skip it can call `Facade.setFacadeApplication(app)` by hand.
+Facades are container proxies: `Route`, `DB`, `Event`, `Queue`, `Bus`, `Cache`, `Redis`, `Schedule`, `Session`, `Storage`, `Auth`, `Gate`, `Hash`, `Crypt`, `View`, `Mail`, `Http` and `Lang`. They resolve against the application registered via `Facade.setFacadeApplication(app)` - which the framework does inside `RouteServiceProvider.register()` (it also binds the `'router'` that `Route` and URL generation need). So registering `RouteServiceProvider` lights up every facade, and apps that skip it can call `Facade.setFacadeApplication(app)` by hand.
 
 Because the main entry reserves bare names for core classes (`Event` = abstract event base, `Gate` = the gate service class, `View` = the view instance class, `Config` = the config repository facade object, `Schedule` = the scheduler class, `Mail` = the Testing fake installer, `Http` = the Testing fake installer), several facades are exported **aliased** there, or bare from the `/Facades` subpath:
 
@@ -3372,7 +3372,7 @@ Because the main entry reserves bare names for core classes (`Event` = abstract 
 | Schedule | `ScheduleFacade` | `Schedule` |
 | Mail manager | `MailFacade` (bare `Mail` is the fake installer) | `Mail` |
 | HTTP client | `HttpFacade` (bare `Http` is the fake installer) | `Http` |
-| Bus / Cache / Session / Storage / Auth / Hash / Crypt / Route / DB | same name | same name |
+| Bus / Cache / Session / Storage / Auth / Hash / Crypt / Route / DB / Redis | same name | same name |
 
 The `/Facades` entry also exports `EventFake` for typed test fakes. One name to watch: bare `Config` is a facade alias over the container's config repository, while the repository class itself is `ConfigClass` - prefer the `config()` helper for reads (see [Configuration & Environment](#configuration--environment)).
 
@@ -3910,11 +3910,12 @@ app.register(new QueueServiceProvider(app));
       },
       redis: {
         driver: 'redis',
+        connection: 'default', // Redis connection name on the shared redis service
         queue: 'default',
         retry_after: 90,
         after_commit: false,
         prefix: 'orchestr', // key prefix for lists / sorted sets / payload hash
-        // ioredis connection options (requires the optional `ioredis` peer dependency):
+        // ioredis connection options (used when the redis service is not registered):
         host: '127.0.0.1',
         port: 6379,
         password: undefined,
@@ -3950,6 +3951,12 @@ redis connection:
 ```bash
 npm install ioredis
 ```
+
+When the shared [Redis](#redis-connections) service is registered
+(`RedisServiceProvider`), the driver runs through the `redis` manager and the
+connection's `connection` key selects the named Redis connection; a queue
+disconnect never closes a client other features are using. Without the Redis
+service it self-connects from the host/port/password/db options above.
 
 ```typescript
 import { RedisQueueDriver } from '@orchestr-sh/orchestr';
@@ -4417,6 +4424,7 @@ app.register(new CacheServiceProvider(app));
       },
       redis: {
         driver: 'redis',
+        connection: 'default', // Redis connection name when the shared redis service is registered
         host: '127.0.0.1',
         port: 6379,
         password: undefined,
@@ -4635,8 +4643,14 @@ dependency (install it only when a redis connection is used):
 npm install ioredis
 ```
 
+With the shared [Redis](#redis-connections) service registered, the store runs
+on the `redis` manager and `connection` picks the named Redis connection
+(Laravel's `cache.stores.redis.connection`); otherwise it self-connects from
+the store's host/port/password/db config, and an injected `client` always
+wins. Either way the store never closes a connection it does not own.
+
 ```typescript
-// config: cache.stores.redis = { driver: 'redis', host, port, password, db }
+// config: cache.stores.redis = { driver: 'redis', connection: 'cache', host, port, password, db }
 await Cache.store('redis').put('key', 'value', 3600);
 
 // Cache.lock() runs as atomic Redis Lua scripts on this store, so two
@@ -4747,6 +4761,126 @@ Cache.restoreLock(name, owner)
 Cache.store(name?)
 Cache.getPrefix()
 Cache.setPrefix(prefix)
+```
+
+## Redis Connections
+
+Orchestr ships the shared Redis service Laravel apps know from
+`Illuminate\Redis`: one `redis` manager resolves lazily-created, named
+connections that every Redis-backed feature - the cache store, the queue
+driver, and your own code - can reuse, instead of each subsystem owning its
+own client.
+
+### Setup
+
+```typescript
+import { RedisServiceProvider } from '@orchestr-sh/orchestr';
+
+app.register(RedisServiceProvider);
+
+// Configuration lives under database.redis, Laravel-style:
+{
+  database: {
+    redis: {
+      default: 'default',
+      client: 'ioredis',
+      options: {
+        prefix: 'app_',            // key prefix for connections without their own
+      },
+      connections: {
+        default: { url: undefined, host: '127.0.0.1', port: 6379, username: undefined, password: undefined, database: 0 },
+        cache: { host: '127.0.0.1', database: 1 },
+        sessions: { host: '127.0.0.1', prefix: 'sess:' },
+        shards: { cluster: true, nodes: ['127.0.0.1:7000', '127.0.0.1:7001'] },
+      },
+    },
+  },
+}
+```
+
+`ioredis` is an optional peer dependency: it is only imported when a real
+connection runs its first command, and the failure message tells you to
+`npm install ioredis` (or supply a client) when it is missing. Without any
+configuration the provider falls back to `REDIS_URL`, `REDIS_HOST`,
+`REDIS_PORT`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_DB`, and
+`REDIS_CACHE_DB`.
+
+### Usage
+
+```typescript
+import { Redis } from '@orchestr-sh/orchestr/Facades';
+
+// Commands run on the default connection...
+await Redis.set('key', 'value');
+await Redis.get('key');
+
+// ...or on a named one. Connections resolve lazily and are cached.
+const cache = Redis.connection('cache');
+await cache.setnx('lock:order-1', 'owner');
+await cache.expire('lock:order-1', 30);
+
+// Any command the client library supports flows through the connection
+// proxy - the manager never reimplements Redis commands.
+await cache.zadd('scores', 10, 'ada');
+await cache.hgetall('user:1');
+
+// Pipelines and transactions (results are the client's exec replies)
+const results = await Redis.pipeline(async (pipeline) => {
+  pipeline.get('a');
+  pipeline.set('b', '1');
+});
+await Redis.transaction(async (multi) => {
+  multi.incrby('counter', 1);
+});
+
+// Lua
+await Redis.eval('return KEYS[1]', 1, 'mykey');
+
+// Pub/sub on dedicated subscriber clients
+await Redis.subscribe('orders.created', (channel, message) => console.log(message));
+await Redis.psubscribe('news.*', (pattern, channel, message) => render(channel, message));
+await Redis.publish('orders.created', JSON.stringify({ id: 1 }));
+await Redis.unsubscribe('orders.created');
+await Redis.closeSubscribers();
+
+// Lifecycle
+Redis.purge('cache');              // forget the resolved connection
+await Redis.disconnect('cache');   // close it, too - other names stay live
+Redis.connections();               // resolved connection instances
+```
+
+### Command events
+
+Every command proxied through a connection dispatches a `CommandExecuted`
+event carrying the command, its parameters, the connection, and the duration
+in milliseconds; failures dispatch `CommandFailed` before rethrowing.
+Parameters are bounded: at most five arguments, keys visible, payload values
+masked as `[payload]`, configured credentials replaced with `[redacted]`, and
+Lua scripts summarized by length - so events are safe to log. Set
+`database.redis.events.payload_values` to include payload strings.
+
+```typescript
+Event.listen(CommandExecuted, (event) => {
+  log(`${event.connectionName}.${event.command} took ${event.time}ms`);
+});
+```
+
+Lost-connection errors are classified consistently for cache/queue callers via
+`causedByLostConnection(error)` and `isRetryableRedisCommand(command)`, and
+idempotent commands are transparently replayed once against a rebuilt client.
+
+### Custom drivers and client factories
+
+`RedisManager.extend(driver, creator)` registers custom connection drivers
+(selected with a connection's `client` setting), and the manager constructor
+accepts `clientFactory` / `clusterFactory` hooks to build clients without
+ioredis - the seam tests use to swap in fakes. Cache and queue drivers still
+accept a directly injected client, and a connection config can carry a
+pre-built one via `client`.
+
+```typescript
+const manager = app.make<RedisManager>('redis');
+manager.extend('memory', (config, name) => myCustomConnection(config, name));
 ```
 
 ## Task Scheduling
@@ -5049,6 +5183,7 @@ npx orchestr deploy:rollback              # point the project back to the previo
 - ✅ Model Lifecycle Events
 - ✅ Event Testing (Fakes & Assertions)
 - ✅ Queue System (Jobs, Chains, Batches, Workers, Redis driver, Unique jobs, Testing fakes)
+- ✅ Shared Redis Manager (named connections, pipelines/transactions/Lua/pub-sub, CommandExecuted events, lost-connection retries)
 - ✅ Log Context (`Context` facade / `context()` helper - async-scoped repository with Laravel's normal + hidden bag operations, one log processor merging context into every record, `scope()` restoration across return/throw/reject, per-request context in the HTTP kernel, and queued-job context hydration + flush)
 - ✅ Cache System (Tags, Locks, Flexible Caching, Redis store, Cache events)
 - ✅ Task Scheduling (cron parser, closures/commands/jobs/shell, overlap & one-server cache locks)

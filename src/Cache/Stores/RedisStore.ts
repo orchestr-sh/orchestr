@@ -10,16 +10,27 @@
  * lock can only be released by its owner (mirroring Laravel's
  * Illuminate\Cache\RedisStore lock/release scripts).
  *
- * ioredis is an optional peer dependency: pass a `client` in the store
- * config (or the constructor) to control the connection yourself;
- * otherwise the store lazily `import('ioredis')` and connects with the
- * host/port/password/db options from the config.
+ * Like Laravel's RedisStore, the store prefers the *shared* Redis service:
+ * pass a manager (or an already-resolved connection) plus a connection
+ * name and every command runs through the shared connection's proxy -
+ * events, retries, and all - while `disconnect()` never closes a client the
+ * manager owns. Direct client injection (`client`) and plain connection
+ * configs (lazily connected through the shared connector) stay supported
+ * for isolated tests and backwards compatibility.
+ *
+ * ioredis remains an optional peer dependency: it is only imported when a
+ * configuration actually needs a live client.
  *
  * Mirrors Laravel's Illuminate\Cache\RedisStore.
  *
  * @example
  * ```typescript
- * const store = new RedisStore({ host: '127.0.0.1', port: 6379 }, 'app_');
+ * // Shared manager (Laravel-style)
+ * const store = new RedisStore(app.make('redis'), 'cache', 'app_');
+ *
+ * // Injected client (tests)
+ * const store = new RedisStore({}, 'app_', myClient);
+ *
  * await store.put('key', 'value', 3600);
  * const value = await store.get('key');
  * ```
@@ -28,7 +39,11 @@
 import type { LockContract } from '@/Cache/Contracts/Lock';
 import type { AtomicLockStore, LockProvider } from '@/Cache/Contracts/LockProvider';
 import type { Store } from '@/Cache/Contracts/Store';
+import type { RedisConnection, RedisConnectionResolver } from '@/Redis/Contracts/RedisConnection';
 import { RedisLock } from '@/Cache/Locks/RedisLock';
+import { IoRedisConnector } from '@/Redis/Connectors/IoRedisConnector';
+import { isRedisConnection, isRedisConnectionResolver } from '@/Redis/Contracts/RedisConnection';
+import { causedByLostConnection } from '@/Redis/Support/lostConnections';
 
 /**
  * Structural subset of an ioredis client used by this store. Declaring it
@@ -96,77 +111,177 @@ return 0
 /** Number of keys removed per DEL round trip during flush() */
 const FLUSH_CHUNK_SIZE = 500;
 
-export class RedisStore implements Store, LockProvider, AtomicLockStore {
-  protected client: RedisClient | null;
-  protected clientPromise: Promise<RedisClient> | null = null;
+/**
+ * Anything the store accepts as its first argument: the shared Redis
+ * manager, an already-resolved connection, a bare client, or (legacy) a
+ * plain connection configuration record.
+ */
+export type RedisStoreSource = RedisConnectionResolver | RedisConnection | RedisClient | Record<string, any>;
 
+export class RedisStore implements Store, LockProvider, AtomicLockStore {
+  /** Shared manager or connection; the manager owns its lifecycle */
+  protected redis: RedisConnectionResolver | RedisConnection | null = null;
+  /** Name of the shared connection this store uses */
+  protected connectionName: string = 'default';
+  /** Store-owned configuration (legacy self-connect path) */
+  protected config: Record<string, any>;
+  /** Store key prefix applied to every key */
+  protected prefix: string;
+  protected client: RedisClient | null;
+  /** Private connection created on demand from the legacy config */
+  protected ownedConnection: RedisConnection | null = null;
+  protected ownedConnectionPromise: Promise<RedisConnection> | null = null;
+
+  /**
+   * @param redis - Shared manager/connection, a client, or (legacy) a
+   *   configuration record such as `{ host, port, password, db, client? }`
+   *   (which may itself carry `redis`/`connection` to select a shared source)
+   * @param connectionOrPrefix - With a manager: the Redis connection name;
+   *   with a connection, bare client, or config record: the store key prefix
+   * @param prefixOrClient - With a manager: the store key prefix; with a
+   *   connection or config record: an injected client
+   * @param client - Explicit client (any source)
+   */
   constructor(
-    protected config: Record<string, any> = {},
-    protected prefix: string = '',
+    redis: RedisStoreSource = {},
+    connectionOrPrefix: string = 'default',
+    prefixOrClient: string | RedisClient = '',
     client?: RedisClient
   ) {
-    this.client = client ?? (config.client as RedisClient | undefined) ?? null;
+    if (isRedisConnectionResolver(redis) || isRedisConnection(redis)) {
+      this.redis = redis;
+
+      if (isRedisConnection(redis)) {
+        // Resolved connection: (connection, prefix, client)
+        this.connectionName = redis.getName();
+        this.prefix = connectionOrPrefix || '';
+        this.client = client ?? (typeof prefixOrClient === 'object' && prefixOrClient !== null ? prefixOrClient : null);
+      } else {
+        // Shared manager: (manager, connection, prefix, client)
+        this.connectionName = connectionOrPrefix || 'default';
+        this.prefix = typeof prefixOrClient === 'string' ? prefixOrClient : '';
+        this.client = client ?? (typeof prefixOrClient === 'object' && prefixOrClient !== null ? prefixOrClient : null);
+      }
+
+      this.config = {};
+
+      return;
+    }
+
+    // A bare client passed first (e.g. `new RedisStore(myClient, 'cache_')`).
+    if (typeof (redis as RedisClient)?.get === 'function' && typeof (redis as RedisClient)?.set === 'function') {
+      this.config = {};
+      this.prefix = connectionOrPrefix || '';
+      this.client = redis as RedisClient;
+
+      return;
+    }
+
+    this.config = (redis as Record<string, any>) ?? {};
+
+    // Laravel-style store configs may name the source: { redis, connection }
+    const configured = this.config.redis ?? null;
+
+    if (isRedisConnectionResolver(configured) || isRedisConnection(configured)) {
+      this.redis = configured;
+      this.connectionName = this.config.connection || 'default';
+    }
+
+    const injected =
+      client ??
+      (typeof prefixOrClient === 'object' && prefixOrClient !== null ? prefixOrClient : null) ??
+      (typeof this.config.client === 'object' && this.config.client !== null
+        ? (this.config.client as RedisClient)
+        : null);
+
+    this.prefix = typeof connectionOrPrefix === 'string' ? connectionOrPrefix : '';
+    this.client = injected;
   }
 
   /**
-   * Resolve the underlying client, lazily connecting through ioredis when
-   * no client instance was provided.
+   * The connection name this store reads from, when shared
+   */
+  getConnectionName(): string | null {
+    return this.redis ? this.connectionName : null;
+  }
+
+  /**
+   * Resolve the effective client: the injected one, a shared-connection
+   * proxy (re-resolved each call so manager purge() takes effect), or a
+   * lazily created private connection from the legacy config.
    */
   protected async getClient(): Promise<RedisClient> {
     if (this.client) {
       return this.client;
     }
 
-    if (!this.clientPromise) {
-      this.clientPromise = this.createRedisClient();
+    if (this.redis) {
+      const connection = isRedisConnectionResolver(this.redis)
+        ? this.redis.connection(this.connectionName)
+        : (this.redis as RedisConnection);
+
+      return connection as unknown as RedisClient;
     }
 
-    this.client = await this.clientPromise;
-
-    return this.client;
+    return await this.ownedClient();
   }
 
   /**
-   * Dynamically import the optional ioredis peer dependency and connect
-   * using host/port/password/db/options from the store configuration.
+   * Connect through the shared connector using this store's configuration,
+   * keeping ioredis optional (it is only imported when this runs).
    */
-  protected async createRedisClient(): Promise<RedisClient> {
-    const moduleName = 'ioredis';
+  protected async ownedClient(): Promise<RedisClient> {
+    if (!this.ownedConnectionPromise) {
+      this.ownedConnectionPromise = Promise.resolve().then(() => {
+        // The store's key prefix is applied by RedisStore itself; a
+        // `prefix` in the legacy config never meant a client keyPrefix.
+        const { prefix: _storePrefix, ...connectConfig } = this.config;
+        const connection = new IoRedisConnector().connect(connectConfig, 'cache');
+        this.ownedConnection = connection;
 
-    let ioredis: { Redis: new (options: Record<string, any>) => RedisClient };
+        return connection;
+      });
+
+      this.ownedConnectionPromise.catch(() => {
+        this.ownedConnectionPromise = null;
+      });
+    }
 
     try {
-      // Non-literal specifier: keeps ioredis a genuine optional dependency
-      // that is never resolved (or type-checked) unless a redis cache
-      // connection is actually used.
-      ioredis = await import(moduleName);
-    } catch {
-      throw new Error(
-        "The Redis cache store requires the 'ioredis' package. Install it with `npm install ioredis` " +
-          'or provide a client instance via the store config.'
-      );
-    }
+      return (await this.ownedConnectionPromise) as unknown as RedisClient;
+    } catch (error) {
+      this.ownedConnectionPromise = null;
 
-    return new ioredis.Redis({
-      host: this.config.host,
-      port: this.config.port,
-      password: this.config.password,
-      db: this.config.db,
-      ...(this.config.options || {}),
-    });
+      throw error;
+    }
   }
 
   /**
-   * Close the underlying connection (no-op when not connected)
+   * Close the underlying connection (no-op when not connected). A
+   * connection owned by the shared Redis manager is left for the manager
+   * to disconnect: cache must never drop a client the queue (or any other
+   * feature) is still using.
    */
   async disconnect(): Promise<void> {
+    if (this.redis) {
+      return;
+    }
+
+    if (this.ownedConnection) {
+      const connection = this.ownedConnection;
+      this.ownedConnection = null;
+      this.ownedConnectionPromise = null;
+      await connection.disconnect();
+
+      return;
+    }
+
     if (!this.client) {
       return;
     }
 
     const client = this.client;
     this.client = null;
-    this.clientPromise = null;
 
     if (typeof client.quit === 'function') {
       await client.quit();
@@ -252,7 +367,13 @@ export class RedisStore implements Store, LockProvider, AtomicLockStore {
 
     try {
       return await client.incrby(this.prefixedKey(key), value);
-    } catch {
+    } catch (error) {
+      // A lost connection is retryable at the caller level (queue/cache
+      // backoff); never treat it as a non-numeric payload.
+      if (causedByLostConnection(error)) {
+        throw error;
+      }
+
       // A non-numeric payload cannot be incremented; drop the key so the
       // next attempt starts fresh (mirrors Laravel's RedisStore).
       await this.forget(key);
@@ -265,7 +386,11 @@ export class RedisStore implements Store, LockProvider, AtomicLockStore {
 
     try {
       return await client.decrby(this.prefixedKey(key), value);
-    } catch {
+    } catch (error) {
+      if (causedByLostConnection(error)) {
+        throw error;
+      }
+
       await this.forget(key);
       return false;
     }

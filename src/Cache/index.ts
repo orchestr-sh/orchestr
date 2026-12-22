@@ -32,7 +32,7 @@ export { FileStore } from './Stores/FileStore';
 export { DatabaseStore } from './Stores/DatabaseStore';
 export { NullStore } from './Stores/NullStore';
 export { RedisStore, REDIS_CACHE_LOCK_SCRIPT, REDIS_CACHE_RELEASE_SCRIPT } from './Stores/RedisStore';
-export type { RedisClient } from './Stores/RedisStore';
+export type { RedisClient, RedisStoreSource } from './Stores/RedisStore';
 
 // Locks
 export { Lock } from './Locks/Lock';

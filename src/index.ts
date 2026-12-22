@@ -88,6 +88,7 @@ export { Queue as QueueFacade } from './Facades/Queue';
 export { Bus } from './Facades/Bus';
 export { Cache } from './Facades/Cache';
 export { RateLimiter as RateLimiterFacade } from './Facades/RateLimiter';
+export { Redis } from './Facades/Redis';
 export { View as ViewFacade } from './Facades/View';
 export { Session } from './Facades/Session';
 export { Storage } from './Facades/Storage';
@@ -865,7 +866,7 @@ export { FileStore } from './Cache/Stores/FileStore';
 export { DatabaseStore as DatabaseCacheStore } from './Cache/Stores/DatabaseStore';
 export { NullStore as NullCacheStore } from './Cache/Stores/NullStore';
 export { RedisStore } from './Cache/Stores/RedisStore';
-export type { RedisClient as CacheRedisClient } from './Cache/Stores/RedisStore';
+export type { RedisClient as CacheRedisClient, RedisStoreSource } from './Cache/Stores/RedisStore';
 
 // Cache Locks
 export { Lock as CacheLockBase } from './Cache/Locks/Lock';
@@ -943,6 +944,46 @@ export { CookieSessionStore } from './Session/Stores/CookieSessionStore';
 export { StartSession, makeStartSession, resolveSessionManager } from './Session/Middleware/StartSession';
 export { VerifyCsrfToken, makeVerifyCsrfToken, XSRF_COOKIE_NAME } from './Session/Middleware/VerifyCsrfToken';
 export type { CsrfOptions } from './Session/Middleware/VerifyCsrfToken';
+
+// Redis (Illuminate\Redis)
+export { RedisManager, REDIS_DEFAULTS } from './Redis/RedisManager';
+export type { RedisConfig, RedisConnectionCreator, RedisManagerOptions } from './Redis/RedisManager';
+export { RedisServiceProvider } from './Redis/RedisServiceProvider';
+export { isRedisConnection, isRedisConnectionResolver } from './Redis/Contracts/RedisConnection';
+export type {
+  RedisCommandClient,
+  RedisClusterNode,
+  RedisConnection as RedisConnectionContract,
+  RedisConnectionConfig,
+  RedisConnectionResolver,
+  RedisMessageListener,
+  RedisPatternListener,
+} from './Redis/Contracts/RedisConnection';
+export type { RedisConnector } from './Redis/Contracts/RedisConnector';
+export type { RedisEventDispatcher } from './Redis/Contracts/EventDispatcher';
+export { Connection as RedisConnectionBase } from './Redis/Connections/Connection';
+export { IoRedisConnection } from './Redis/Connections/IoRedisConnection';
+export { IoRedisClusterConnection } from './Redis/Connections/IoRedisClusterConnection';
+export { IoRedisConnector } from './Redis/Connectors/IoRedisConnector';
+export type { IoRedisConnectorOptions } from './Redis/Connectors/IoRedisConnector';
+export { CommandExecuted, CommandFailed } from './Redis/Events';
+export { RedisException } from './Redis/Exceptions/RedisException';
+export { MissingRedisDependencyException } from './Redis/Exceptions/MissingRedisDependencyException';
+export { UnsupportedRedisClientException } from './Redis/Exceptions/UnsupportedRedisClientException';
+export {
+  buildIoRedisClientOptions,
+  createIoRedisClient,
+  createIoRedisClusterClient,
+  fixedClientFrom,
+  normalizeClusterNodes,
+} from './Redis/Support/ioRedisClient';
+export type { IoRedisClientFactory, IoRedisClusterFactory } from './Redis/Support/ioRedisClient';
+export {
+  causedByLostConnection,
+  isRetryableRedisCommand,
+  REDIS_RETRYABLE_COMMANDS,
+} from './Redis/Support/lostConnections';
+export { loadIoRedis } from './Redis/Support/loadIoRedis';
 
 // Filesystem
 export { FilesystemManager, FILESYSTEM_DEFAULTS } from './Filesystem/FilesystemManager';

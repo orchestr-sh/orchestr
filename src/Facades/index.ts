@@ -12,6 +12,7 @@ export { Queue } from './Queue';
 export { Bus } from './Bus';
 export { Cache } from './Cache';
 export { RateLimiter } from './RateLimiter';
+export { Redis } from './Redis';
 export { Schedule } from './Schedule';
 export { Session } from './Session';
 export { Storage } from './Storage';

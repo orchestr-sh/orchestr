@@ -6,7 +6,7 @@
  */
 
 import { ServiceProvider } from '@/Foundation/ServiceProvider';
-import type { QueueConfig } from './QueueManager';
+import type { QueueConfig, QueueConnectionConfig } from './QueueManager';
 import { DatabaseDriver } from './Drivers/DatabaseDriver';
 import { NullDriver } from './Drivers/NullDriver';
 import { RedisDriver } from './Drivers/RedisDriver';
@@ -30,7 +30,10 @@ export class QueueServiceProvider extends ServiceProvider {
       manager.registerDriver('null', (driverConfig) => new NullDriver(driverConfig));
       // ioredis is an optional peer dependency; the driver only connects
       // (and therefore only requires ioredis) when a redis connection is used.
-      manager.registerDriver('redis', (driverConfig) => new RedisDriver(driverConfig));
+      // When the RedisServiceProvider registered the shared `redis` manager,
+      // the driver runs through it (config.connection selects the named
+      // Redis connection); otherwise it self-connects from its own config.
+      manager.registerDriver('redis', (driverConfig) => new RedisDriver(this.withSharedRedis(driverConfig)));
 
       return manager;
     });
@@ -52,6 +55,29 @@ export class QueueServiceProvider extends ServiceProvider {
   }
 
   /**
+   * Point a redis queue connection at the shared `redis` manager when the
+   * RedisServiceProvider registered one (Laravel: RedisQueue receives the
+   * Redis factory). An explicitly injected client or config-owned manager
+   * entry is left untouched so isolated setups keep working.
+   */
+  protected withSharedRedis(config: QueueConnectionConfig): QueueConnectionConfig {
+    if (config.client || (config as any).redis) {
+      return config;
+    }
+
+    if (!this.app.bound('redis')) {
+      return config;
+    }
+
+    try {
+      return { ...config, redis: this.app.make('redis') };
+    } catch {
+      // Redis service not registered or not resolvable in this context
+      return config;
+    }
+  }
+
+  /**
    * Get the queue configuration
    */
   protected getConfig(): QueueConfig {
@@ -65,12 +91,27 @@ export class QueueServiceProvider extends ServiceProvider {
       // Config service not available
     }
 
-    // Default configuration
+    // Default configuration, mirroring Laravel's config/queue.php: the
+    // redis connection runs on the shared Redis service, falling back to
+    // the REDIS_* environment.
     return {
       default: 'sync',
       connections: {
         sync: {
           driver: 'sync',
+        },
+        redis: {
+          driver: 'redis',
+          // Laravel config/queue.php: 'connection' selects the *Redis*
+          // connection on the shared redis service.
+          connection: 'default',
+          queue: process.env.REDIS_QUEUE || 'default',
+          retry_after: 90,
+          block_for: null,
+          host: process.env.REDIS_HOST || '127.0.0.1',
+          port: Number(process.env.REDIS_PORT || 6379),
+          password: process.env.REDIS_PASSWORD || undefined,
+          db: Number(process.env.REDIS_DB || 0),
         },
       },
       failed: {

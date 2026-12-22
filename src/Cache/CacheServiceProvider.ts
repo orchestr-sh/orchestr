@@ -5,6 +5,7 @@
  * Mirrors Laravel's Illuminate\Cache\CacheServiceProvider.
  */
 
+import type { RedisConnectionResolver } from '@/Redis/Contracts/RedisConnection';
 import { ServiceProvider } from '@/Foundation/ServiceProvider';
 import type { CacheConfig } from './CacheManager';
 import type { CacheEventDispatcher } from './Contracts/EventDispatcher';
@@ -31,7 +32,22 @@ export class CacheServiceProvider extends ServiceProvider {
 
       manager.registerDriver('database', (storeConfig) => new DatabaseStore(storeConfig, config.prefix, this.app));
 
-      manager.registerDriver('redis', (storeConfig) => new RedisStore(storeConfig, config.prefix));
+      // Redis stores run through the shared `redis` manager when the
+      // RedisServiceProvider registered one; the store's `connection` key
+      // picks the named connection (Laravel: Arr::get($config,
+      // 'connection', 'default')). An explicitly injected `client` still
+      // wins for isolated tests.
+      manager.registerDriver('redis', (storeConfig) => {
+        if (storeConfig.client) {
+          return new RedisStore(storeConfig, config.prefix);
+        }
+
+        const redis = this.resolveRedis();
+
+        return redis
+          ? new RedisStore(redis, storeConfig.connection || 'default', config.prefix)
+          : new RedisStore(storeConfig, config.prefix);
+      });
 
       manager.registerDriver('null', () => new NullStore());
 
@@ -50,6 +66,22 @@ export class CacheServiceProvider extends ServiceProvider {
     this.app.singleton('cache.store', () => {
       return this.app.make<CacheManager>('cache').store();
     });
+  }
+
+  /**
+   * The shared Redis manager when the RedisServiceProvider registered one
+   */
+  protected resolveRedis(): RedisConnectionResolver | null {
+    if (!this.app.bound('redis')) {
+      return null;
+    }
+
+    try {
+      return this.app.make<RedisConnectionResolver>('redis');
+    } catch {
+      // Redis service not registered or not resolvable in this context
+      return null;
+    }
   }
 
   /**
