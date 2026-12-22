@@ -37,6 +37,7 @@ export { DEFAULT_WORKER_OPTIONS } from './Workers/WorkerOptions';
 
 // Exceptions
 export { TimeoutExceededException } from './Exceptions/TimeoutExceededException';
+export { MissingModelException } from './Exceptions/MissingModelException';
 
 // Uniqueness
 export { UniqueLock } from './UniqueLock';
@@ -67,3 +68,24 @@ export { WorkerStopping } from './Events/WorkerStopping';
 
 // Concerns
 export { applyJobDispatchable } from './Concerns/Dispatchable';
+
+// Decorators (Laravel 13 queue attribute equivalents)
+export { QueueAttributes } from './Decorators/QueueAttributes';
+export type {
+  QueueDecoratorValues,
+  QueueDecoratorName,
+  ResolvedQueueAttributes,
+  MissingModelReference,
+} from './Decorators/QueueAttributes';
+export { Connection } from './Decorators/Connection';
+export { Queue } from './Decorators/Queue';
+export { Delay } from './Decorators/Delay';
+export { Tries } from './Decorators/Tries';
+export { Backoff } from './Decorators/Backoff';
+export { Timeout } from './Decorators/Timeout';
+export { RetryFor } from './Decorators/RetryFor';
+export { FailOnTimeout } from './Decorators/FailOnTimeout';
+export { MaxExceptions } from './Decorators/MaxExceptions';
+export { UniqueFor } from './Decorators/UniqueFor';
+export { DeleteWhenMissingModels } from './Decorators/DeleteWhenMissingModels';
+export { WithoutRelations } from './Decorators/WithoutRelations';

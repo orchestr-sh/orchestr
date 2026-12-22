@@ -19,8 +19,10 @@ import type { JobMiddleware } from '@/Queue/Middleware/JobMiddleware';
 import type { QueueManager } from '@/Queue/QueueManager';
 import type { UniqueLockToken } from '@/Queue/UniqueLock';
 import { recordBatchJobOutcome } from '@/Queue/Concerns/RecordsBatchedJobs';
+import { QueueAttributes } from '@/Queue/Decorators/QueueAttributes';
 import { JobProcessed } from '@/Queue/Events/JobProcessed';
 import { JobProcessing } from '@/Queue/Events/JobProcessing';
+import { MissingModelException } from '@/Queue/Exceptions/MissingModelException';
 import { TimeoutExceededException } from '@/Queue/Exceptions/TimeoutExceededException';
 import { JobPayload, type JobPayloadData } from '@/Queue/JobPayload';
 import { UniqueLock } from '@/Queue/UniqueLock';
@@ -172,6 +174,33 @@ export class Worker {
     job.uuid = payload.uuid;
     job.attempts = rawJob.attempts;
 
+    // @DeleteWhenMissingModels: payload model references record whether their
+    // row existed at dispatch. A missing model deletes the job quietly (the
+    // same end state Laravel reaches by discarding it during unserialize);
+    // without the decorator the job fails with the exception instead. The
+    // check runs before any events or middleware so nothing executes for a job
+    // that is never going to run.
+    const missingModel = QueueAttributes.findMissingModel(payload.data);
+
+    if (missingModel) {
+      if (QueueAttributes.deletesMissingModels(jobClass)) {
+        console.error(`[Queue] Job [${job.displayName()}] deleted: model [${missingModel.model}] is missing.`);
+        await driver.delete(rawJob.id);
+        await this.releaseUniqueLock(this.uniqueLockTokenFor(payload));
+        return;
+      }
+
+      await this.failJob(
+        connectionName,
+        driver,
+        rawJob,
+        job,
+        payload,
+        new MissingModelException(missingModel.model, missingModel.key)
+      );
+      return;
+    }
+
     // Laravel: JobProcessing listeners (ContextServiceProvider) read the
     // serialized log context back out of the decoded payload via the job.
     job._payload = payload;
@@ -250,7 +279,15 @@ export class Worker {
           // exits (see executeWithTimeout), so the job is marked failed here
           // to keep it from occupying the queue a second time.
           this.manager.fireFailingCallbacks(connectionName, job, error);
-          await this.failJob(connectionName, driver, rawJob, job, payload, error);
+
+          // @FailOnTimeout(false) releases the job for another attempt instead
+          // of failing it outright (retries still stop at tries/retryUntil).
+          if (QueueAttributes.failsOnTimeout(job)) {
+            await this.failJob(connectionName, driver, rawJob, job, payload, error);
+            return;
+          }
+
+          await this.handleJobException(connectionName, driver, rawJob, job, payload, maxTries, error);
           return;
         }
 
@@ -385,6 +422,15 @@ export class Worker {
 
     // Check if the job has exceeded max attempts
     if (maxTries > 0 && rawJob.attempts >= maxTries) {
+      await this.failJob(connectionName, driver, rawJob, job, payload, error);
+      return;
+    }
+
+    // @MaxExceptions bounds the number of exception attempts, independent of
+    // releases a job requested itself.
+    const maxExceptions = job.maxExceptions ?? QueueAttributes.declared(job, 'maxExceptions');
+
+    if (maxExceptions !== undefined && maxExceptions > 0 && rawJob.attempts >= maxExceptions) {
       await this.failJob(connectionName, driver, rawJob, job, payload, error);
       return;
     }

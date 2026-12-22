@@ -199,6 +199,25 @@ export type { ContextLogProcessorContract } from './Log/Context/Contracts/Contex
 export { Injectable } from './Support/Injectable';
 export { ValidateRequest } from './Support/ValidateRequest';
 export { ObservedBy } from './Database/Ensemble/Observers/ObservedBy';
+export { QueueAttributes } from './Queue/Decorators/QueueAttributes';
+export type {
+  QueueDecoratorValues,
+  QueueDecoratorName,
+  ResolvedQueueAttributes,
+  MissingModelReference,
+} from './Queue/Decorators/QueueAttributes';
+export { Connection as QueueConnection } from './Queue/Decorators/Connection';
+export { Queue } from './Queue/Decorators/Queue';
+export { Delay } from './Queue/Decorators/Delay';
+export { Tries } from './Queue/Decorators/Tries';
+export { Backoff } from './Queue/Decorators/Backoff';
+export { Timeout } from './Queue/Decorators/Timeout';
+export { RetryFor } from './Queue/Decorators/RetryFor';
+export { FailOnTimeout } from './Queue/Decorators/FailOnTimeout';
+export { MaxExceptions } from './Queue/Decorators/MaxExceptions';
+export { UniqueFor } from './Queue/Decorators/UniqueFor';
+export { DeleteWhenMissingModels } from './Queue/Decorators/DeleteWhenMissingModels';
+export { WithoutRelations } from './Queue/Decorators/WithoutRelations';
 
 // Helper function for config
 export { config } from './Support/helpers';
@@ -778,6 +797,7 @@ export type { RedisClient } from './Queue/Drivers/RedisDriver';
 export { UniqueLock } from './Queue/UniqueLock';
 export type { UniqueLockToken } from './Queue/UniqueLock';
 export { TimeoutExceededException } from './Queue/Exceptions/TimeoutExceededException';
+export { MissingModelException } from './Queue/Exceptions/MissingModelException';
 
 // Queue Testing
 export { QueueFake } from './Support/Testing/Fakes/QueueFake';

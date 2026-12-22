@@ -10,6 +10,7 @@ import type { SerializedLogContext } from '@/Log/Context/Contracts/ContextReposi
 import type { Job } from './Job';
 import type { QueueRouteOptions } from './QueueRoutes';
 import { isShouldBeUniqueUntilProcessing } from './Contracts/ShouldBeUnique';
+import { QueueAttributes } from './Decorators/QueueAttributes';
 
 /**
  * Routing snapshot recorded with a payload: the connection the job was pushed
@@ -97,6 +98,12 @@ export class JobPayload {
    * snapshot before the job leaves the process.
    */
   static async create(job: Job): Promise<JobPayloadData> {
+    // Single metadata reader: decorator-declared behavior lands on the
+    // instance before fields are snapshotted, so payloads (and the jobs the
+    // worker restores from them) carry effective values, and nothing carries
+    // decorator metadata itself. Idempotent when the dispatch path applied it.
+    QueueAttributes.applyDefaults(job);
+
     let payload: JobPayloadData = {
       uuid: job.uuid || randomUUID(),
       displayName: job.displayName(),
