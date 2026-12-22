@@ -1,8 +1,8 @@
 /**
  * Session Module
  *
- * Laravel-compatible sessions: a Store contract with array, file, cookie and
- * database drivers, a SessionManager, the StartSession/VerifyCsrfToken
+ * Laravel-compatible sessions: a Store contract with array, file, cookie,
+ * database and redis drivers, a SessionManager, the StartSession/VerifyCsrfToken
  * middleware and the session service provider. Forgery protection itself
  * lives in the framework HTTP layer (PreventRequestForgery); the CSRF
  * exports here are its compatibility aliases.
@@ -23,10 +23,13 @@ export type { Store, SessionRequestDetails } from './Contracts/Store';
 // Stores
 export { BaseSessionStore } from './Stores/BaseSessionStore';
 export type { SessionStoreConfig } from './Stores/BaseSessionStore';
+export { PayloadSessionStore } from './Stores/PayloadSessionStore';
+export type { PayloadSessionStoreConfig } from './Stores/PayloadSessionStore';
 export { ArraySessionStore } from './Stores/ArraySessionStore';
 export { FileSessionStore } from './Stores/FileSessionStore';
 export { CookieSessionStore } from './Stores/CookieSessionStore';
 export { DatabaseSessionStore } from './Stores/DatabaseSessionStore';
+export { RedisSessionStore, REDIS_SESSION_RELEASE_SCRIPT } from './Stores/RedisSessionStore';
 export type {
   DatabaseSessionStoreConfig,
   SessionDatabase,
@@ -34,6 +37,7 @@ export type {
   SessionTableConnection,
   SessionTableQuery,
 } from './Stores/DatabaseSessionStore';
+export type { RedisSessionClient, RedisSessionSource, RedisSessionStoreConfig } from './Stores/RedisSessionStore';
 
 // Middleware
 export { StartSession, makeStartSession, resolveSessionManager } from './Middleware/StartSession';

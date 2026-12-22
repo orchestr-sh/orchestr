@@ -245,6 +245,30 @@ export abstract class BaseSessionStore implements Store {
   }
 
   /**
+   * The session lifetime converted to seconds, like every expiring driver
+   * needs it: config `lifetime` is Laravel's minutes
+   * Laravel: config('session.lifetime') * 60
+   */
+  protected lifetimeSeconds(): number {
+    return Number(this.config.lifetime ?? 120) * 60;
+  }
+
+  /**
+   * The instant a payload written now expires (unix seconds)
+   * Laravel: FileSessionHandler's expiry stamps
+   */
+  protected expiresAt(): number {
+    return this.currentTime() + this.lifetimeSeconds();
+  }
+
+  /**
+   * The current unix second, the unit every driver stamps expiry in
+   */
+  protected currentTime(): number {
+    return Math.floor(Date.now() / 1000);
+  }
+
+  /**
    * Load the payload persisted for this session, or null when there is
    * none (or it has expired)
    */

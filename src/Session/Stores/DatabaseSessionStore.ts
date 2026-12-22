@@ -3,16 +3,16 @@
  *
  * Keeps sessions in a database table, mirroring Laravel's
  * Illuminate\Session\Store riding on the DatabaseSessionHandler: the payload
- * travels as the framework's base64-encoded JSON, rows carry a
- * `last_activity` stamp that makes an expired session read as a missing one,
- * and expired rows are pruned through the one `gc()` entry point - reached
- * either by the write lottery (config `lottery`, Laravel's `session.lottery`)
- * or by the `session:garbage-collect` command.
+ * travels through the shared PayloadSessionStore seal (base64 JSON, optionally
+ * encrypted), rows carry a `last_activity` stamp that makes an expired session
+ * read as a missing one, and expired rows are pruned through the one `gc()`
+ * entry point - reached either by the write lottery (config `lottery`, Laravel's
+ * `session.lottery`) or by the `session:garbage-collect` command.
  *
  * Storage is reached through a structural query seam rather than the Database
  * module, the same way DatabaseTokenRepository does it, so the store runs on
- * any connection and any test double without the Session layer depending on
- * the Database layer (DIP). Writes are update-or-insert: an existing row is
+ * any connection and any test double without the Session layer depending on the
+ * Database layer (DIP). Writes are update-or-insert: an existing row is
  * refreshed in place and a brand-new one is inserted, with the insert's unique
  * constraint settling concurrent requests racing to create the same session -
  * no dialect-specific upsert syntax required.
@@ -43,13 +43,11 @@
  * ```
  */
 
-import type { Encrypter } from '@/Encryption/Contracts/Encrypter';
 import type { SessionRequestDetails } from '@/Session/Contracts/Store';
 import { SESSIONS_TABLE, SESSION_USER_AGENT_LIMIT } from '@/Session/SessionTable';
-import { getGlobalApp } from '@/Support/helpers';
 import { Str } from '@/Support/Str';
-import type { SessionStoreConfig } from './BaseSessionStore';
-import { BaseSessionStore } from './BaseSessionStore';
+import type { PayloadSessionStoreConfig } from './PayloadSessionStore';
+import { PayloadSessionStore } from './PayloadSessionStore';
 
 /**
  * The fluent slice of the query builder this store issues: `where()`
@@ -86,15 +84,13 @@ export interface SessionGuardResolver {
   guard(name?: string): { id(): any };
 }
 
-export interface DatabaseSessionStoreConfig extends SessionStoreConfig {
+export interface DatabaseSessionStoreConfig extends PayloadSessionStoreConfig {
   /** Database connection name; the default connection when unset */
   connection?: string | null;
   /** Table holding the sessions; `sessions` by default */
   table?: string;
   /** [hits, opportunities]: share of writes that prune expired rows */
   lottery?: [number, number];
-  /** Seal payloads with the application encrypter before storing them */
-  encrypt?: boolean;
   /**
    * The sessions table as a per-operation query builder. Injected by tests and
    * by applications that own their connection; otherwise the store resolves
@@ -103,8 +99,6 @@ export interface DatabaseSessionStoreConfig extends SessionStoreConfig {
   resolveTable?: () => SessionTableQuery;
   /** Database manager seam, used when `resolveTable` is not given */
   database?: () => SessionDatabase | null;
-  /** Encrypter seam, used when `encrypt` is on */
-  encrypter?: () => Encrypter | null;
   /** Seam for the authenticated user's ID (Laravel reads the bound guard) */
   userId?: () => any;
 }
@@ -114,23 +108,7 @@ export interface DatabaseSessionStoreConfig extends SessionStoreConfig {
  */
 const DEFAULT_LOTTERY: [number, number] = [2, 100];
 
-export class DatabaseSessionStore extends BaseSessionStore {
-  /**
-   * The row's payload decoded for the running request, filled in by start()
-   */
-  private loaded: Record<string, any> | null = null;
-
-  /**
-   * Serial queue of the storage mutations save()/regenerate() issued, so
-   * they reach the database in the order the request asked for
-   */
-  private queued: Promise<void> = Promise.resolve();
-
-  /**
-   * First failure the queue recorded; whenSaved() reports it
-   */
-  private failure: unknown = null;
-
+export class DatabaseSessionStore extends PayloadSessionStore {
   /**
    * The request whose origin columns the next write records
    */
@@ -151,36 +129,12 @@ export class DatabaseSessionStore extends BaseSessionStore {
   }
 
   /**
-   * Read this session's row, then start like every other store. A store that
-   * cannot reach the database fails loudly here rather than handing out a
-   * session that silently never persists.
-   * Laravel: Store::start() on the DatabaseSessionHandler
-   */
-  async start(): Promise<void> {
-    if (this.isStarted()) {
-      return;
-    }
-
-    this.loaded = await this.fetch();
-
-    super.start();
-  }
-
-  /**
    * Remember the running request so the next write records where the session
    * was used from, the way Laravel hands the request to its handler
    * Laravel: Store::setRequestOnHandler()
    */
   setRequest(request: SessionRequestDetails): void {
     this.request = request;
-  }
-
-  /**
-   * The payload start() read; kept as-is when it is not expired, so the next
-   * save() refreshes the existing row instead of starting over
-   */
-  protected read(): Record<string, any> | null {
-    return this.loaded;
   }
 
   /**
@@ -223,31 +177,6 @@ export class DatabaseSessionStore extends BaseSessionStore {
     return await this.query()
       .where('last_activity', '<=', this.currentTime() - seconds)
       .delete();
-  }
-
-  /**
-   * Wait for the queued storage mutations to reach the database, raising the
-   * first failure they recorded. The session middleware calls this after the
-   * response has been sent; tests and background workers use it directly.
-   */
-  async whenSaved(): Promise<void> {
-    for (;;) {
-      const settled = this.queued;
-
-      await settled;
-
-      if (settled === this.queued) {
-        break;
-      }
-    }
-
-    const failure = this.failure;
-
-    this.failure = null;
-
-    if (failure) {
-      throw failure;
-    }
   }
 
   /**
@@ -333,71 +262,6 @@ export class DatabaseSessionStore extends BaseSessionStore {
   }
 
   /**
-   * Encode attributes the way the other stores serialise their payload - JSON -
-   * and hand it on base64 like Laravel's handler does, sealing it first when
-   * session encryption is configured.
-   */
-  protected encode(attributes: Record<string, any>): string {
-    const json = JSON.stringify(attributes);
-
-    return this.toStorage(this.shouldEncrypt() ? this.requireEncrypter().encryptString(json) : json);
-  }
-
-  /**
-   * Undo encode(). Anything that cannot be opened or parsed - a payload from
-   * a rotated key, a hand-edited row, a truncated write - reads as a missing
-   * session rather than throwing, like the corrupt-file case.
-   */
-  protected decode(stored: unknown): Record<string, any> | null {
-    if (typeof stored !== 'string' || stored === '') {
-      return null;
-    }
-
-    const text = this.fromStorage(stored);
-
-    if (text === null) {
-      return null;
-    }
-
-    try {
-      const payload = this.shouldEncrypt() ? this.requireEncrypter().decryptString(text) : text;
-      const parsed = JSON.parse(payload);
-
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Whether the encryption seal is on for this store
-   * Laravel: Store::$shouldEncrypt
-   */
-  protected shouldEncrypt(): boolean {
-    return this.config.encrypt === true;
-  }
-
-  /**
-   * The application encrypter the seal uses: the container's `encrypter`, the
-   * same boundary encrypted cookies cross. Encryption with no key configured
-   * is a hard error - the alternative is storing secrets in plain text while
-   * believing they are sealed.
-   */
-  protected requireEncrypter(): Encrypter {
-    const resolved = typeof this.config.encrypter === 'function' ? this.config.encrypter() : null;
-    const encrypter = resolved ?? this.bound<Encrypter>('encrypter');
-
-    if (!encrypter) {
-      throw new Error(
-        'Encrypted sessions need an encryption key: register the EncryptionServiceProvider ' +
-          'or provide an `encrypter` seam in the session store config.'
-      );
-    }
-
-    return encrypter;
-  }
-
-  /**
    * A fresh query builder for the sessions table, resolved per operation so
    * connections established after this store was built are still found
    * Laravel: DatabaseSessionHandler::getQuery()
@@ -424,38 +288,6 @@ export class DatabaseSessionStore extends BaseSessionStore {
    */
   protected database(): SessionDatabase | null {
     return this.bound<SessionDatabase>('db');
-  }
-
-  /**
-   * Resolve a container binding without failing when the application or the
-   * service is absent - session stores are built before every subsystem is up
-   */
-  protected bound<T>(name: string): T | null {
-    const app = getGlobalApp();
-
-    if (!app || !app.bound(name)) {
-      return null;
-    }
-
-    try {
-      return app.make<T>(name);
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Queue a storage mutation behind the ones already pending and keep failures
-   * on the store instead of raising them unobserved
-   */
-  private enqueue(mutate: () => Promise<void>): void {
-    this.queued = this.queued.then(async () => {
-      try {
-        await mutate();
-      } catch (error) {
-        this.failure ??= error;
-      }
-    });
   }
 
   /**
@@ -487,31 +319,6 @@ export class DatabaseSessionStore extends BaseSessionStore {
     const seconds = Number(lastActivity);
 
     return !Number.isFinite(seconds) || seconds < this.currentTime() - this.lifetimeSeconds();
-  }
-
-  protected lifetimeSeconds(): number {
-    return Number(this.config.lifetime ?? 120) * 60;
-  }
-
-  protected currentTime(): number {
-    return Math.floor(Date.now() / 1000);
-  }
-
-  /**
-   * UTF-8 bytes to base64 text, the encoding Laravel's handler stores under
-   */
-  protected toStorage(text: string): string {
-    return Buffer.from(text, 'utf-8').toString('base64');
-  }
-
-  protected fromStorage(encoded: string): string | null {
-    try {
-      const decoded = Buffer.from(encoded, 'base64').toString('utf-8');
-
-      return decoded === '' && encoded !== '' ? null : decoded;
-    } catch {
-      return null;
-    }
   }
 
   /**

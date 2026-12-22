@@ -13,8 +13,8 @@ export interface SessionRequestDetails {
  *
  * Defines the interface every session store must satisfy: session data
  * access, lifecycle (start/save), regeneration, flash data and the CSRF
- * token. Drivers (array, file, cookie, database) differ only in where the
- * payload lives - the contract keeps the middleware and facade free of
+ * token. Drivers (array, file, cookie, database, redis) differ only in where
+ * the payload lives - the contract keeps the middleware and facade free of
  * driver specifics (OCP), mirroring Illuminate\Contracts\Session\Session.
  *
  * Stores that read through I/O (the database driver) return a promise from

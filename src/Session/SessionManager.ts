@@ -3,8 +3,9 @@
  *
  * Builds session stores from configuration and keeps track of the session
  * the running request is using. Follows the manager pattern established by
- * CacheManager: built-in array/file/cookie/database drivers are registered up
- * front, and extend() adds new ones without touching this class (OCP).
+ * CacheManager: built-in array/file/cookie/database/redis drivers are
+ * registered up front, and extend() adds new ones without touching this
+ * class (OCP).
  *
  * Mirrors Illuminate\Session\SessionManager.
  *
@@ -23,6 +24,7 @@ import { ArraySessionStore } from '@/Session/Stores/ArraySessionStore';
 import { CookieSessionStore } from '@/Session/Stores/CookieSessionStore';
 import { DatabaseSessionStore } from '@/Session/Stores/DatabaseSessionStore';
 import { FileSessionStore } from '@/Session/Stores/FileSessionStore';
+import { RedisSessionStore } from '@/Session/Stores/RedisSessionStore';
 import { Str } from '@/Support/Str';
 
 /**
@@ -55,7 +57,7 @@ export interface SessionConfig {
   same_site: 'Strict' | 'Lax' | 'None';
   /** Path for file-session storage */
   files: string;
-  /** Database connection name the database driver writes through (config `session.connection`) */
+  /** Database connection name the database driver writes through (config `session.connection`); the Redis driver selects its Redis connection with the same key */
   connection?: string | null;
   /** Table the database driver writes to (config `session.table`) */
   table?: string;
@@ -63,6 +65,14 @@ export interface SessionConfig {
   lottery?: [number, number];
   /** Seal payloads with the application encrypter before storing them (config `session.encrypt`) */
   encrypt?: boolean;
+  /** Key prefix the Redis driver stores payload and lock keys under (config `session.prefix`) */
+  prefix?: string;
+  /** Make requests sharing a session ID wait for each other (config `session.block`) */
+  block?: boolean;
+  /** Seconds the Redis driver's request lock survives without its owner (config `session.block_lock_seconds`) */
+  block_lock_seconds?: number;
+  /** Seconds to wait for that lock before failing (config `session.block_wait_seconds`) */
+  block_wait_seconds?: number;
   /** Application key used to sign cookie-session payloads */
   key?: string;
   /** Probability (0-1) that a file write also garbage-collects expired sessions */
@@ -99,6 +109,7 @@ export const SESSION_DEFAULTS: SessionConfig = {
     file: { driver: 'file' },
     cookie: { driver: 'cookie' },
     database: { driver: 'database' },
+    redis: { driver: 'redis' },
   },
 };
 
@@ -124,6 +135,7 @@ export class SessionManager {
     this.registerDriver('file', (storeConfig, id) => new FileSessionStore(storeConfig, id));
     this.registerDriver('cookie', (storeConfig, id) => new CookieSessionStore(storeConfig, id));
     this.registerDriver('database', (storeConfig, id) => new DatabaseSessionStore(storeConfig, id));
+    this.registerDriver('redis', (storeConfig, id) => new RedisSessionStore(storeConfig, id));
   }
 
   /**
@@ -236,6 +248,10 @@ export class SessionManager {
       table: this.config.table,
       lottery: this.config.lottery,
       encrypt: this.config.encrypt,
+      prefix: this.config.prefix,
+      block: this.config.block,
+      block_lock_seconds: this.config.block_lock_seconds,
+      block_wait_seconds: this.config.block_wait_seconds,
       ...storeConfig,
     };
 

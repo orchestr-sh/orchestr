@@ -154,8 +154,4 @@ export class CookieSessionStore extends BaseSessionStore {
 
     return key;
   }
-
-  protected currentTime(): number {
-    return Math.floor(Date.now() / 1000);
-  }
 }

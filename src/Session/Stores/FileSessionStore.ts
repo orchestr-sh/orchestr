@@ -128,18 +128,6 @@ export class FileSessionStore extends BaseSessionStore {
     return join(this.storagePath(), `sess_${id}`);
   }
 
-  protected lifetimeSeconds(): number {
-    return Number(this.config.lifetime ?? 120) * 60;
-  }
-
-  protected expiresAt(): number {
-    return this.currentTime() + this.lifetimeSeconds();
-  }
-
-  protected currentTime(): number {
-    return Math.floor(Date.now() / 1000);
-  }
-
   /**
    * Directory listing that treats a vanished directory as empty
    */
