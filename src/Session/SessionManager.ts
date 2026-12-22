@@ -3,8 +3,8 @@
  *
  * Builds session stores from configuration and keeps track of the session
  * the running request is using. Follows the manager pattern established by
- * CacheManager: built-in array/file/cookie drivers are registered up front,
- * and extend() adds new ones without touching this class (OCP).
+ * CacheManager: built-in array/file/cookie/database drivers are registered up
+ * front, and extend() adds new ones without touching this class (OCP).
  *
  * Mirrors Illuminate\Session\SessionManager.
  *
@@ -21,6 +21,7 @@ import type { Store } from '@/Session/Contracts/Store';
 import type { SessionStoreConfig } from '@/Session/Stores/BaseSessionStore';
 import { ArraySessionStore } from '@/Session/Stores/ArraySessionStore';
 import { CookieSessionStore } from '@/Session/Stores/CookieSessionStore';
+import { DatabaseSessionStore } from '@/Session/Stores/DatabaseSessionStore';
 import { FileSessionStore } from '@/Session/Stores/FileSessionStore';
 import { Str } from '@/Support/Str';
 
@@ -54,6 +55,14 @@ export interface SessionConfig {
   same_site: 'Strict' | 'Lax' | 'None';
   /** Path for file-session storage */
   files: string;
+  /** Database connection name the database driver writes through (config `session.connection`) */
+  connection?: string | null;
+  /** Table the database driver writes to (config `session.table`) */
+  table?: string;
+  /** [hits, opportunities]: share of writes that prune expired rows (config `session.lottery`) */
+  lottery?: [number, number];
+  /** Seal payloads with the application encrypter before storing them (config `session.encrypt`) */
+  encrypt?: boolean;
   /** Application key used to sign cookie-session payloads */
   key?: string;
   /** Probability (0-1) that a file write also garbage-collects expired sessions */
@@ -81,10 +90,15 @@ export const SESSION_DEFAULTS: SessionConfig = {
   http_only: true,
   same_site: 'Lax',
   files: 'storage/framework/sessions',
+  connection: null,
+  table: 'sessions',
+  lottery: [2, 100],
+  encrypt: false,
   stores: {
     array: { driver: 'array' },
     file: { driver: 'file' },
     cookie: { driver: 'cookie' },
+    database: { driver: 'database' },
   },
 };
 
@@ -109,6 +123,7 @@ export class SessionManager {
     this.registerDriver('array', (storeConfig, id) => new ArraySessionStore(storeConfig, id));
     this.registerDriver('file', (storeConfig, id) => new FileSessionStore(storeConfig, id));
     this.registerDriver('cookie', (storeConfig, id) => new CookieSessionStore(storeConfig, id));
+    this.registerDriver('database', (storeConfig, id) => new DatabaseSessionStore(storeConfig, id));
   }
 
   /**
@@ -217,6 +232,10 @@ export class SessionManager {
       expire_on_close: this.config.expire_on_close,
       key: this.config.key,
       gc_probability: this.config.gc_probability,
+      connection: this.config.connection,
+      table: this.config.table,
+      lottery: this.config.lottery,
+      encrypt: this.config.encrypt,
       ...storeConfig,
     };
 

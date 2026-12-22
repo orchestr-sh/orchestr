@@ -1869,10 +1869,11 @@ kernel.getExceptionHandler().dontReport(AuthenticationException); // variadic - 
 ## Session & CSRF Protection
 
 `SessionManager` builds session stores from config behind a `Store` contract,
-with `array`, `file` and `cookie` drivers built in - and `extend()` registers
-new drivers without touching the manager (OCP). The file store writes atomic,
-expiring `sess_<id>` payloads; the cookie store carries the whole session in
-one HMAC-signed payload:
+with `array`, `file`, `cookie` and `database` drivers built in - and `extend()`
+registers new drivers without touching the manager (OCP). The file store writes
+atomic, expiring `sess_<id>` payloads; the cookie store carries the whole session
+in one HMAC-signed payload; the database store keeps rows in a `sessions` table
+(`session:table` writes the migration):
 
 ```typescript
 import {
@@ -1887,11 +1888,15 @@ import {
 app.register(new ConfigServiceProvider(app, {
   app: { key: 'your-app-key' }, // signs cookie-store payloads
   session: {
-    driver: 'file', // array | file | cookie
+    driver: 'database', // array | file | cookie | database
     lifetime: 120, // minutes
     cookie: 'orchestr_session',
     path: '/',
     files: 'storage/framework/sessions',
+    connection: null, // database driver: null uses the default connection
+    table: 'sessions',
+    lottery: [2, 100], // writes that prune expired rows, Laravel's session.lottery
+    encrypt: false, // seal payloads with the application encrypter
     // HttpOnly + SameSite=Lax are defaults; Secure turns on in production
   },
 }));
@@ -1905,6 +1910,17 @@ Route.post('/login', (req) => {
   Session.flash('status', 'Welcome back'); // available for exactly one request
 });
 ```
+
+The database driver stores one row per session - `id`, nullable indexed `user_id`,
+`ip_address`, `user_agent`, a base64 `payload` and an indexed `last_activity` - and
+reads an expired row as a missing session. `orchestr session:table` writes that
+migration; `orchestr session:garbage-collect` prunes expired rows, and the
+`lottery` does the same work on a slice of writes. Both go through the store's
+single `gc()` method. Payloads are opaque on disk with `encrypt: true`, sealed
+through the same encrypter encrypted cookies use. Because the driver reads and
+writes through the database, `StartSession` awaits `session.start()` before the
+route runs and waits for the queued write after the response has been sent;
+standalone use awaits `store.start()` and `store.whenSaved()`.
 
 CSRF middleware (`PreventRequestForgeryMiddleware`, Laravel 13's
 `PreventRequestForgery`) rejects unsafe methods unless the request vouches for
@@ -4023,6 +4039,8 @@ All commands run via `npx orchestr` (or `orchestr` when installed globally). The
 | `cache:clear [store]` | Flush the cache (default store, or e.g. `cache:clear redis`) |
 | `cache:forget <key> [store]` | Forget one key |
 | `cache:table` | Create the cache table migration |
+| `session:table` | Create the sessions table migration |
+| `session:garbage-collect` | Run the session garbage collector |
 | `notifications:table` | Create the notifications table migration |
 | `lang:publish` | Copy the default language files into `lang/{locale}` (`--locale=`, `--force`) |
 | `config:cache` | Compile `config/*` into `bootstrap/cache/config.json` |
@@ -5076,6 +5094,9 @@ await lock.forceRelease();
 # Create cache table migration
 npx orchestr cache:table
 
+# Create the sessions table migration (for session.driver = 'database')
+npx orchestr session:table
+
 # Run migration
 npx orchestr migrate
 ```
@@ -5624,7 +5645,7 @@ npx orchestr deploy:rollback              # point the project back to the previo
 - ✅ Configuration System (inline + `config/` files + `.env` loading + `config:cache` snapshots)
 - ✅ HTTP Router & Middleware
 - ✅ Exception Handling (abort, HttpExceptions, JSON/HTML rendering)
-- ✅ Sessions & CSRF Protection (array/file/cookie stores, flash data, token verification)
+- ✅ Sessions & CSRF Protection (array/file/cookie/database stores, flash data, token verification)
 - ✅ Cookie Jar (queued cookies, `Cookie` value object, response middleware)
 - ✅ Encrypted Cookies (`EncryptCookies` boundary, name-authenticated values, key rotation, exclusions)
 - ✅ Controllers with DI

@@ -4,8 +4,8 @@
  * The shared behaviour every session store inherits: attribute access
  * with "dot" notation, the flash-data lifecycle and CSRF token
  * generation. Subclasses only decide where the payload lives between
- * requests - memory, a file, or the signed session cookie - by
- * implementing read()/write().
+ * requests - memory, a file, the signed session cookie, or a database row -
+ * by implementing read()/write().
  *
  * Mirrors Illuminate\Session\Store; its handler half is the read()/write()
  * seam in this port.
@@ -67,13 +67,7 @@ export abstract class BaseSessionStore implements Store {
       return;
     }
 
-    this.attributes = this.read() ?? {};
-
-    if (!this.has(TOKEN_KEY)) {
-      this.regenerateToken();
-    }
-
-    this.started = true;
+    this.adopt(this.read());
   }
 
   /**
@@ -87,6 +81,28 @@ export abstract class BaseSessionStore implements Store {
 
   all(): Record<string, any> {
     return this.attributes;
+  }
+
+  /**
+   * Adopt a payload loaded from storage: it becomes the session's
+   * attributes - keeping whatever the running request already wrote, so a
+   * write issued before an asynchronous read resolved is not lost - and a
+   * missing CSRF token is generated. Synchronous drivers hand it read()'s
+   * result from start(); async-backed drivers call it once their read
+   * resolves.
+   */
+  protected adopt(payload: Record<string, any> | null): void {
+    if (this.started) {
+      return;
+    }
+
+    this.attributes = { ...(payload ?? {}), ...this.attributes };
+
+    if (!this.has(TOKEN_KEY)) {
+      this.regenerateToken();
+    }
+
+    this.started = true;
   }
 
   get<T = any>(key: string, defaultValue?: T): T | undefined {
@@ -216,6 +232,16 @@ export abstract class BaseSessionStore implements Store {
    */
   getCookieValue(): string {
     return this.id;
+  }
+
+  /**
+   * Resolve once everything save() has queued has reached storage, rejecting
+   * with the first failure it recorded. Synchronous drivers have nothing
+   * queued, so the base store answers immediately; the database driver
+   * overrides it with its write queue.
+   */
+  whenSaved(): Promise<void> {
+    return Promise.resolve();
   }
 
   /**

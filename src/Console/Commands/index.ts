@@ -95,6 +95,8 @@ import { ScheduleTestCommand } from './ScheduleTestCommand';
 import { ScheduleWorkCommand } from './ScheduleWorkCommand';
 import { SeedCommand } from './SeedCommand';
 import { ServeCommand } from './ServeCommand';
+import { SessionGarbageCollectCommand } from './SessionGarbageCollectCommand';
+import { SessionTableCommand } from './SessionTableCommand';
 import { StorageLinkCommand } from './StorageLinkCommand';
 import { UpCommand } from './UpCommand';
 import { ViewCacheCommand } from './ViewCacheCommand';
@@ -170,6 +172,9 @@ export function coreCommands(app: Application): Command[] {
     new CacheClearCommand(app),
     new CacheForgetCommand(app),
     new CacheTableCommand(app),
+    // Session commands
+    new SessionTableCommand(app),
+    new SessionGarbageCollectCommand(app),
     // Language commands
     new LangPublishCommand(app),
     // Config commands
