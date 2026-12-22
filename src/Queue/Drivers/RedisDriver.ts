@@ -16,10 +16,14 @@
  * reserved jobs) runs as a single Lua script so a job can never be handed
  * to two workers.
  *
- * ioredis is an optional peer dependency: pass a `client` in the
- * connection config (or inject one via the constructor) to control the
- * connection yourself; otherwise the driver lazily `import('ioredis')`
- * and connects with the host/port/password/db options from the config.
+ * ioredis is an optional peer dependency. The driver prefers the shared
+ * Redis service: pass a manager (or a resolved connection) as the config's
+ * `redis` entry and the connection named by `connection` backs every
+ * command, with disconnects owned by the manager. For isolated tests and
+ * backwards compatibility, pass a `client` in the connection config (or
+ * inject one via the constructor); without either, the driver lazily
+ * `import('ioredis')` through the shared connector using the host/port/
+ * password/db options from the config.
  *
  * Mirrors Laravel's Illuminate\Queue\RedisQueue.
  */
@@ -28,7 +32,10 @@ import { randomUUID } from 'crypto';
 import type { QueueDriver, QueueDriverJob, TransactionAwareConnection } from '@/Queue/Contracts/QueueDriver';
 import type { Job } from '@/Queue/Job';
 import type { QueueConnectionConfig } from '@/Queue/QueueManager';
+import type { RedisConnection, RedisConnectionResolver } from '@/Redis/Contracts/RedisConnection';
 import { JobPayload } from '@/Queue/JobPayload';
+import { IoRedisConnector } from '@/Redis/Connectors/IoRedisConnector';
+import { isRedisConnection, isRedisConnectionResolver } from '@/Redis/Contracts/RedisConnection';
 
 /**
  * Structural subset of an ioredis client used by this driver. Declaring it
@@ -158,8 +165,14 @@ export class RedisDriver implements QueueDriver {
   protected defaultQueue: string;
   protected prefix: string;
   protected retryAfter: number;
+  /** Shared manager or already-resolved connection (Laravel: RedisQueue's Factory) */
+  protected redis: RedisConnectionResolver | RedisConnection | null;
+  /** Redis connection name used against the shared manager */
+  protected redisConnection: string;
   protected client: RedisClient | null;
-  protected clientPromise: Promise<RedisClient> | null = null;
+  /** Private connection created on demand from the connection config */
+  protected ownedConnection: RedisConnection | null = null;
+  protected ownedConnectionPromise: Promise<RedisConnection> | null = null;
 
   constructor(
     protected config: QueueConnectionConfig,
@@ -168,68 +181,101 @@ export class RedisDriver implements QueueDriver {
     this.defaultQueue = config.queue || 'default';
     this.prefix = config.prefix || 'orchestr';
     this.retryAfter = config.retry_after || 90;
-    this.client = client ?? (config.client as RedisClient | undefined) ?? null;
+
+    const source = (config as { redis?: RedisConnectionResolver | RedisConnection }).redis ?? null;
+    this.redis = isRedisConnectionResolver(source) || isRedisConnection(source) ? source : null;
+    this.redisConnection = typeof config.connection === 'string' && config.connection ? config.connection : 'default';
+
+    const configuredClient =
+      typeof config.client === 'object' && config.client !== null ? (config.client as RedisClient) : null;
+    this.client = client ?? configuredClient;
   }
 
   /**
-   * Resolve the underlying client, lazily connecting through ioredis when
-   * no client instance was provided.
+   * The name of the shared Redis connection backing this driver
+   */
+  getRedisConnection(): string {
+    return this.redis ? this.redisConnection : this.connectionName;
+  }
+
+  /**
+   * Resolve the effective client: an injected one, the shared connection
+   * proxy (re-resolved per call so manager purge() takes effect), or a
+   * lazily created private connection from this config.
    */
   protected async getClient(): Promise<RedisClient> {
     if (this.client) {
       return this.client;
     }
 
-    if (!this.clientPromise) {
-      this.clientPromise = this.createRedisClient();
+    if (this.redis) {
+      const connection = isRedisConnectionResolver(this.redis)
+        ? this.redis.connection(this.redisConnection)
+        : (this.redis as RedisConnection);
+
+      return connection as unknown as RedisClient;
     }
 
-    this.client = await this.clientPromise;
-
-    return this.client;
+    return await this.ownedClient();
   }
 
   /**
-   * Dynamically import the optional ioredis peer dependency and connect
-   * using host/port/password/db/options from the queue connection config.
+   * Connect through the shared connector using the driver's host/port/
+   * password/db settings, keeping ioredis optional (it is only imported
+   * when this runs).
    */
-  protected async createRedisClient(): Promise<RedisClient> {
-    const moduleName = 'ioredis';
+  protected async ownedClient(): Promise<RedisClient> {
+    if (!this.ownedConnectionPromise) {
+      this.ownedConnectionPromise = Promise.resolve().then(() => {
+        // The queue's own `prefix` keyspace must not double up as the
+        // client-level key prefix; shared-connection configs opt into that
+        // through their own `prefix` setting instead.
+        const { prefix: _queuePrefix, ...connectConfig } = this.config;
+        const connection = new IoRedisConnector().connect(connectConfig, this.connectionName);
+        this.ownedConnection = connection;
 
-    let ioredis: { Redis: new (options: Record<string, any>) => RedisClient };
+        return connection;
+      });
+
+      this.ownedConnectionPromise.catch(() => {
+        this.ownedConnectionPromise = null;
+      });
+    }
 
     try {
-      // Non-literal specifier: keeps ioredis a genuine optional dependency
-      // that is never resolved (or type-checked) unless a redis connection
-      // is actually used.
-      ioredis = await import(moduleName);
-    } catch {
-      throw new Error(
-        "The Redis queue driver requires the 'ioredis' package. Install it with `npm install ioredis` " +
-          'or provide a client instance via the connection config.'
-      );
-    }
+      return (await this.ownedConnectionPromise) as unknown as RedisClient;
+    } catch (error) {
+      this.ownedConnectionPromise = null;
 
-    return new ioredis.Redis({
-      host: this.config.host,
-      port: this.config.port,
-      password: this.config.password,
-      db: this.config.db,
-      ...(this.config.options || {}),
-    });
+      throw error;
+    }
   }
 
   /**
-   * Close the underlying connection (no-op when not connected)
+   * Close the underlying connection (no-op when not connected). A
+   * connection owned by the shared Redis manager is left alone: the queue
+   * must never drop a client the cache (or any other feature) still uses.
    */
   async disconnect(): Promise<void> {
+    if (this.redis) {
+      return;
+    }
+
+    if (this.ownedConnection) {
+      const connection = this.ownedConnection;
+      this.ownedConnection = null;
+      this.ownedConnectionPromise = null;
+      await connection.disconnect();
+
+      return;
+    }
+
     if (!this.client) {
       return;
     }
 
     const client = this.client;
     this.client = null;
-    this.clientPromise = null;
 
     if (typeof client.quit === 'function') {
       await client.quit();
