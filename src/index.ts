@@ -663,6 +663,10 @@ export { CacheClearCommand } from './Console/Commands/CacheClearCommand';
 export { CacheForgetCommand } from './Console/Commands/CacheForgetCommand';
 export { CacheTableCommand } from './Console/Commands/CacheTableCommand';
 
+// Console Commands - Session
+export { SessionTableCommand } from './Console/Commands/SessionTableCommand';
+export { SessionGarbageCollectCommand } from './Console/Commands/SessionGarbageCollectCommand';
+
 // Console Commands - Language
 export { LangPublishCommand } from './Console/Commands/LangPublishCommand';
 
@@ -1070,7 +1074,7 @@ export type { SessionConfig, SessionDriverFactory } from './Session/SessionManag
 export { TokenMismatchException } from './Session/TokenMismatchException';
 
 // Session Contract
-export type { Store as SessionStore } from './Session/Contracts/Store';
+export type { Store as SessionStore, SessionRequestDetails } from './Session/Contracts/Store';
 
 // Session Stores
 export { BaseSessionStore } from './Session/Stores/BaseSessionStore';
@@ -1078,6 +1082,17 @@ export type { SessionStoreConfig } from './Session/Stores/BaseSessionStore';
 export { ArraySessionStore } from './Session/Stores/ArraySessionStore';
 export { FileSessionStore } from './Session/Stores/FileSessionStore';
 export { CookieSessionStore } from './Session/Stores/CookieSessionStore';
+export { DatabaseSessionStore } from './Session/Stores/DatabaseSessionStore';
+export type {
+  DatabaseSessionStoreConfig,
+  SessionDatabase,
+  SessionGuardResolver,
+  SessionTableConnection,
+  SessionTableQuery,
+} from './Session/Stores/DatabaseSessionStore';
+
+// Session table schema (the `session:table` migration's columns, reusable)
+export { SESSIONS_TABLE, SESSION_USER_AGENT_LIMIT, defineSessionsTable } from './Session/SessionTable';
 
 // Session Middleware
 export { StartSession, makeStartSession, resolveSessionManager } from './Session/Middleware/StartSession';

@@ -88,18 +88,20 @@ export class FileSessionStore extends BaseSessionStore {
   }
 
   /**
-   * Delete session files whose last write predates the configured
-   * lifetime; returns the number of files removed
+   * Delete session files whose last write predates the lifetime; returns the
+   * number of files removed. The one pruning entry point, shared with the
+   * write lottery, so `session:garbage-collect` and a lottery hit agree on
+   * what "expired" means.
    * Laravel: FileSessionHandler::gc()
    */
-  gc(): number {
+  gc(seconds: number = this.lifetimeSeconds()): number {
     const dir = this.storagePath();
 
     if (!existsSync(dir)) {
       return 0;
     }
 
-    const cutoff = this.currentTime() - this.lifetimeSeconds();
+    const cutoff = this.currentTime() - seconds;
     let removed = 0;
 
     for (const entry of this.readDirectory(dir)) {

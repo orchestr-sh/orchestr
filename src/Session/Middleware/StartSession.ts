@@ -5,6 +5,8 @@
  * driver from the ID (or payload) carried by the session cookie, binds it
  * to the Request and the SessionManager, and - just before the response
  * headers are flushed - saves the session and queues the session cookie.
+ * Drivers that persist through I/O (the database driver) are awaited: the
+ * read before the route runs, the queued write once the response is out.
  *
  * Laravel: Illuminate\Session\Middleware\StartSession
  */
@@ -31,7 +33,7 @@ export function resolveSessionManager(): SessionManager {
  * and for apps that manage their own SessionManager instance
  */
 export function makeStartSession(manager: SessionManager): Middleware {
-  const middleware: Middleware = (req, res, next) => {
+  const middleware: Middleware = async (req, res, next) => {
     // An outer pipeline may already have started this request's session
     if (req.hasSession()) {
       return next();
@@ -39,7 +41,14 @@ export function makeStartSession(manager: SessionManager): Middleware {
 
     const session = manager.store(undefined, req.cookie(manager.getCookieName()) ?? null);
 
-    session.start();
+    // Stores that record where a session is used from (the database driver's
+    // origin columns) hear about the request before they start, the way
+    // Laravel hands it to the handler
+    session.setRequest?.(req);
+
+    // ID-carrying drivers answer synchronously; the database driver reads a
+    // row and needs the read awaited before the route sees the session
+    await session.start();
 
     req.setSession(session);
     manager.setCurrent(session);
@@ -52,7 +61,13 @@ export function makeStartSession(manager: SessionManager): Middleware {
       res.cookie(manager.getCookieName(), session.getCookieValue(), manager.getCookieOptions());
     });
 
-    return next();
+    try {
+      await next();
+    } finally {
+      // A driver that persists through I/O queued its payload on send; the
+      // request waits for it to land so the next one can read it back
+      await session.whenSaved();
+    }
   };
 
   return middleware;

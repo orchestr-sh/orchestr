@@ -330,7 +330,7 @@ export class TestClient {
    */
   protected async send(method: string, uri: string, options: CallOptions): Promise<TestResponse> {
     const body = this.serializeBody(options);
-    const headers = this.mergeHeaders(method, uri, options, body !== undefined);
+    const headers = await this.mergeHeaders(method, uri, options, body !== undefined);
     const raw = new IncomingMessage(new Socket());
     raw.method = method;
     raw.url = uri;
@@ -368,12 +368,12 @@ export class TestClient {
    * Build the final header bag: defaults, explicit headers, the content
    * types implied by the body, cookies and the session seed cookie
    */
-  protected mergeHeaders(
+  protected async mergeHeaders(
     _method: string,
     _uri: string,
     options: CallOptions,
     hasBody: boolean
-  ): Record<string, string> {
+  ): Promise<Record<string, string>> {
     const merged: Record<string, string> = { ...this.defaultHeaders, ...options.headers };
 
     if (hasBody && !this.hasHeader(merged, 'content-type')) {
@@ -392,7 +392,7 @@ export class TestClient {
 
     Object.assign(cookies, this.defaultCookies, options.cookies ?? {});
 
-    const sessionCookie = this.seedSession();
+    const sessionCookie = await this.seedSession();
 
     if (sessionCookie) {
       cookies[sessionCookie.name] = sessionCookie.value;
@@ -451,9 +451,11 @@ export class TestClient {
   }
 
   /**
-   * Start the seeded session (when there is one) and return its cookie
+   * Start the seeded session (when there is one) and return its cookie.
+   * Async because a driver that reads and writes through I/O (the database
+   * driver) has to finish both before the request carries the cookie.
    */
-  protected seedSession(): { name: string; value: string } | null {
+  protected async seedSession(): Promise<{ name: string; value: string } | null> {
     if (this.sessionData === null) {
       return null;
     }
@@ -468,13 +470,14 @@ export class TestClient {
     const manager = this.app.make<SessionManager>('session');
     const store = manager.store();
 
-    store.start();
+    await store.start();
 
     for (const [key, value] of Object.entries(this.sessionData)) {
       store.put(key, value);
     }
 
     store.save();
+    await store.whenSaved();
 
     return { name: manager.getCookieName(), value: store.getCookieValue() };
   }
