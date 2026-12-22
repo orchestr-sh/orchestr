@@ -25,7 +25,11 @@ export class FailoverTransport implements Transport {
   constructor(
     protected transports: Transport[],
     protected options: FailoverTransportOptions = {}
-  ) {}
+  ) {
+    if (transports.length === 0) {
+      throw new Error('The failover mail transport requires at least one mailer.');
+    }
+  }
 
   /**
    * The underlying transports, in attempt order.

@@ -1413,7 +1413,14 @@ export {
 export { Mailable } from './Mail/Mailable';
 export type { AttachmentOptions, ContentConfig, EnvelopeConfig, MailViewConfig } from './Mail/Mailable';
 export { Mailer } from './Mail/Mailer';
-export type { MailerOptions, RecipientBag, RecipientsInput } from './Mail/Mailer';
+export type {
+  AlwaysCallback,
+  MailEventDispatcherLike,
+  MailTranslatorLike,
+  MailerOptions,
+  RecipientBag,
+  RecipientsInput,
+} from './Mail/Mailer';
 export { MailManager, MAIL_DEFAULTS } from './Mail/MailManager';
 export type { MailConfig, MailFromConfig, TransportFactory } from './Mail/MailManager';
 export { MailMessage, formatAddress, normalizeAddress, normalizeAddresses } from './Mail/MailMessage';
@@ -1423,6 +1430,9 @@ export type { MailableLike, RendererOptions } from './Mail/MessageRenderer';
 export { PendingMail } from './Mail/PendingMail';
 export { SendQueuedMailable } from './Mail/SendQueuedMailable';
 export { markdownToHtml } from './Mail/Markdown';
+export { MessageSending } from './Mail/Events/MessageSending';
+export { MessageSent } from './Mail/Events/MessageSent';
+export { MessageFailed } from './Mail/Events/MessageFailed';
 export type { Transport, MailerConfig } from './Mail/Contracts/Transport';
 export type { QueueDispatcherLike } from './Mail/Contracts/QueueDispatcher';
 export { ArrayTransport } from './Mail/Transports/ArrayTransport';
@@ -1430,8 +1440,19 @@ export { FailoverTransport } from './Mail/Transports/FailoverTransport';
 export type { FailoverTransportOptions } from './Mail/Transports/FailoverTransport';
 export { LogTransport } from './Mail/Transports/LogTransport';
 export type { LogTransportOptions } from './Mail/Transports/LogTransport';
+export { PostmarkTransport } from './Mail/Transports/PostmarkTransport';
+export type { PostmarkTransportConfig } from './Mail/Transports/PostmarkTransport';
+export { ResendTransport } from './Mail/Transports/ResendTransport';
+export type { ResendTransportConfig } from './Mail/Transports/ResendTransport';
+export { RoundRobinTransport } from './Mail/Transports/RoundRobinTransport';
+export { SendmailTransport, tokenizeSendmailCommand } from './Mail/Transports/SendmailTransport';
+export type { SendmailResult, SendmailRunner, SendmailTransportConfig } from './Mail/Transports/SendmailTransport';
+export { SesTransport, signSesRequest } from './Mail/Transports/SesTransport';
+export type { SesClientLike, SesTransportConfig } from './Mail/Transports/SesTransport';
 export { SmtpTransport } from './Mail/Transports/SmtpTransport';
 export type { SmtpClient, SmtpMail, SmtpTransportConfig } from './Mail/Transports/SmtpTransport';
+export { fetchMailHttp, parseJsonBody } from './Mail/Transports/MailHttpClient';
+export type { MailHttpLike, MailHttpPendingLike, MailHttpResponseLike } from './Mail/Transports/MailHttpClient';
 
 // Notifications
 export { Notification } from './Notifications/Notification';

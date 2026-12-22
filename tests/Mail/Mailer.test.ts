@@ -30,6 +30,12 @@ class WelcomeMail extends Mailable {
   }
 }
 
+class TinyMail extends Mailable {
+  content(): void {
+    this.text('tiny');
+  }
+}
+
 describe('Mailer', () => {
   let test: MailTestApp;
 
@@ -157,6 +163,198 @@ describe('Mailer', () => {
       await expect(mailer.queue(new WelcomeMail({ email: 'a@b.c', name: 'A' }))).rejects.toThrow(
         /QueueServiceProvider/
       );
+    });
+
+    it('queued sends keep the pending chain envelope choices', async () => {
+      await test.manager
+        .to('ada@example.com')
+        .subject('Queued later')
+        .from('brand@test.dev', 'Brand')
+        .later(30, new WelcomeMail({ email: 'unused@example.com', name: 'Ada' }));
+
+      const [message] = test.sentThrough();
+
+      expect(message.subject).toBe('Queued later');
+      expect(message.from).toEqual([{ address: 'brand@test.dev', name: 'Brand' }]);
+    });
+  });
+
+  describe('pending mail envelope choices', () => {
+    it('mailer cc()/bcc() start a chain like to() does', async () => {
+      await test.manager.cc('grace@example.com').to('ada@example.com').send(new TinyMail());
+
+      const [message] = test.sentThrough();
+
+      expect(message.to).toEqual([{ address: 'ada@example.com' }]);
+      expect(message.cc).toEqual([{ address: 'grace@example.com' }]);
+    });
+
+    it('from()/replyTo() override the mailable envelope', async () => {
+      class BrandedMail extends Mailable {
+        envelope(): void {
+          this.subject('Hi');
+        }
+
+        content(): void {
+          this.text('body');
+        }
+      }
+
+      await test.manager
+        .to('ada@example.com')
+        .from('brand@test.dev', 'Brand')
+        .replyTo('help@test.dev')
+        .send(new BrandedMail());
+
+      const [message] = test.sentThrough();
+
+      expect(message.from).toEqual([{ address: 'brand@test.dev', name: 'Brand' }]);
+      expect(message.replyTo).toEqual([{ address: 'help@test.dev' }]);
+    });
+
+    it('subject() overrides what the mailable declared', async () => {
+      await test.manager
+        .to('ada@example.com')
+        .subject('Overridden')
+        .send(new WelcomeMail({ email: 'x@y.z', name: 'A' }));
+
+      expect(test.sentThrough()[0].subject).toBe('Overridden');
+    });
+
+    it('locale() renders through the translator in that locale, then restores it', async () => {
+      const calls: Array<string | undefined> = [];
+      const translator = {
+        locale: 'en',
+        getLocale(): string {
+          return this.locale;
+        },
+        setLocale(locale: string): void {
+          calls.push(locale);
+          this.locale = locale;
+        },
+      };
+
+      test.app.instance('translator', translator);
+
+      await test.manager
+        .to('ada@example.com')
+        .locale('de')
+        .send(new WelcomeMail({ email: 'x@y.z', name: 'A' }));
+
+      expect(calls).toEqual(['de', 'en']);
+    });
+
+    it('a mailable declaring its own locale renders the same way', async () => {
+      class LocalizedMail extends Mailable {
+        constructor() {
+          super();
+
+          this.locale('fr');
+        }
+
+        content(): void {
+          this.text('bonjour');
+        }
+      }
+
+      const calls: Array<string | undefined> = [];
+      const translator = {
+        locale: 'en',
+        getLocale(): string {
+          return this.locale;
+        },
+        setLocale(locale: string): void {
+          calls.push(locale);
+          this.locale = locale;
+        },
+      };
+
+      test.app.instance('translator', translator);
+
+      await test.manager.send(new LocalizedMail(), 'ada@example.com');
+
+      expect(calls).toEqual(['fr', 'en']);
+    });
+  });
+
+  describe('mailer conveniences', () => {
+    it('send() accepts a pre-delivery callback on the rendered message', async () => {
+      await test.manager.mailer('array').send(new TinyMail(), 'ada@example.com', (message: MailMessage) => {
+        message.withHeader('X-Custom', 'yes');
+      });
+
+      expect(test.sentThrough()[0].headers['X-Custom']).toBe('yes');
+    });
+
+    it('plain() sends raw text, like text()', async () => {
+      const mailer = new Mailer(new ArrayTransport(), new MessageRenderer());
+      const transport = mailer.getTransport() as ArrayTransport;
+
+      await mailer.plain('plain body', (message: MailMessage) => message.addTo('ada@example.com'));
+
+      expect(transport.messages[0].text).toBe('plain body');
+      expect(transport.messages[0].to).toEqual([{ address: 'ada@example.com' }]);
+    });
+
+    it('alwaysTo redirects every send and parks the original addressing in headers', async () => {
+      const mailer = new Mailer(new ArrayTransport(), new MessageRenderer());
+      const transport = mailer.getTransport() as ArrayTransport;
+
+      mailer.alwaysTo('devnull@example.com', 'Dev');
+
+      await mailer.to('ada@example.com').cc('grace@example.com').bcc('boss@example.com').send(new TinyMail());
+
+      const [message] = transport.messages;
+
+      expect(message.to).toEqual([{ address: 'devnull@example.com', name: 'Dev' }]);
+      expect(message.cc).toEqual([]);
+      expect(message.bcc).toEqual([]);
+      expect(message.headers['X-Original-To']).toBe('ada@example.com');
+      expect(message.headers['X-Original-Cc']).toBe('grace@example.com');
+      expect(message.headers['X-Original-Bcc']).toBe('boss@example.com');
+    });
+
+    it('alwaysFrom and alwaysReplyTo win over everything else', async () => {
+      class SenderMail extends Mailable {
+        envelope(): void {
+          this.from('oops@test.dev').replyTo('oops-reply@test.dev');
+        }
+
+        content(): void {
+          this.text('x');
+        }
+      }
+
+      const mailer = new Mailer(new ArrayTransport(), new MessageRenderer());
+      const transport = mailer.getTransport() as ArrayTransport;
+
+      mailer.alwaysFrom('hello@test.dev', 'Hello');
+      mailer.alwaysReplyTo('noreply@test.dev');
+
+      await mailer.send(new SenderMail(), 'ada@example.com');
+
+      expect(transport.messages[0].from).toEqual([{ address: 'hello@test.dev', name: 'Hello' }]);
+      expect(transport.messages[0].replyTo).toEqual([{ address: 'noreply@test.dev' }]);
+    });
+
+    it('always() registers a per-mailer callback run against every message', async () => {
+      const mailer = new Mailer(new ArrayTransport(), new MessageRenderer());
+      const transport = mailer.getTransport() as ArrayTransport;
+
+      const mailable = new TinyMail();
+      const seen: unknown[] = [];
+
+      mailer.always((message, source) => {
+        seen.push(source);
+        message.withHeader('X-Tenant', 'acme');
+      });
+
+      await mailer.send(mailable, 'ada@example.com');
+      await mailer.raw('Ping', '<p>Pong</p>');
+
+      expect(transport.messages[0].headers['X-Tenant']).toBe('acme');
+      expect(transport.messages[1].headers['X-Tenant']).toBe('acme');
+      expect(seen).toEqual([mailable, null]);
     });
   });
 });

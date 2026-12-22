@@ -8,6 +8,8 @@
  * deliver).
  */
 
+import { guessMimeType } from '@/Support/Mimes';
+
 /**
  * An email address with an optional display name.
  * Laravel: Symfony\Component\Mime\Address
@@ -219,6 +221,61 @@ export class MailMessage {
   }
 
   /**
+   * The message as an RFC 822/MIME document: standard headers, a
+   * multipart body (alternative text/html parts) and base64 attachment
+   * parts. The `sendmail` transport pipes this into the binary (whose
+   * `-t` mode reads all three recipient headers, then strips Bcc before
+   * relaying), and the SES transport submits it as `SendRawEmail`'s
+   * `RawMessage.Data`. Laravel: Symfony's mime serializer behind
+   * `Email::toString()`.
+   */
+  toMime(date?: Date): string {
+    const lines: string[] = [];
+
+    const addressHeader = (name: string, addresses: MailAddress[]): void => {
+      if (addresses.length > 0) {
+        lines.push(`${name}: ${addresses.map(formatAddress).join(', ')}`);
+      }
+    };
+
+    lines.push(`Date: ${(date ?? new Date()).toUTCString()}`);
+    addressHeader('From', this.from);
+    addressHeader('To', this.to);
+    addressHeader('Cc', this.cc);
+    addressHeader('Bcc', this.bcc);
+    addressHeader('Reply-To', this.replyTo);
+
+    if (!this.headers['Message-ID']) {
+      lines.push(`Message-ID: <${nextMessageId()}>`);
+    }
+
+    for (const [name, value] of Object.entries(this.headers)) {
+      lines.push(`${name}: ${value}`);
+    }
+
+    lines.push(`Subject: ${encodeHeader(this.subject)}`, 'MIME-Version: 1.0');
+
+    if (this.attachments.length > 0) {
+      const mixed = nextBoundary();
+      const alternative = nextBoundary();
+
+      lines.push(`Content-Type: multipart/mixed; boundary="${mixed}"`, '', ...mimeBodyParts(this, alternative, mixed));
+
+      for (const attachment of this.attachments) {
+        lines.push(`--${mixed}`, ...mimeAttachment(attachment), '');
+      }
+
+      lines.push(`--${mixed}--`, '');
+    } else {
+      const alternative = nextBoundary();
+
+      lines.push(...mimeBodyParts(this, alternative), '');
+    }
+
+    return lines.join('\r\n');
+  }
+
+  /**
    * The message as readable text: envelope lines, subject, bodies and a
    * per-attachment summary. The `log` transport writes this to the log,
    * and assertions inspect it.
@@ -263,4 +320,108 @@ export class MailMessage {
 
     return lines.join('\n');
   }
+}
+
+// ==================== MIME serialization internals ====================
+
+/**
+ * Monotonic counter backing boundary/Message-ID generation. The values
+ * only need to be unique within a process, the same way Symfony's
+ * generated ids are.
+ */
+let mimeCounter = 0;
+
+function nextBoundary(): string {
+  mimeCounter += 1;
+
+  return `_orchestr_part_${mimeCounter}_${process.pid}`;
+}
+
+function nextMessageId(): string {
+  mimeCounter += 1;
+
+  return `${Date.now()}.${mimeCounter}.${process.pid}@orchestr`;
+}
+
+/**
+ * RFC 2047 encoded-word for non-ASCII header values; ASCII headers pass
+ * through untouched.
+ */
+function encodeHeader(value: string): string {
+  if (/^[\x20-\x7e]*$/u.test(value)) {
+    return value;
+  }
+
+  return `=?UTF-8?B?${Buffer.from(value, 'utf-8').toString('base64')}?=`;
+}
+
+/**
+ * A base64 body chunked into 76-character lines, as MIME requires.
+ */
+function foldBase64(value: Buffer | string): string[] {
+  const encoded = Buffer.isBuffer(value) ? value.toString('base64') : Buffer.from(value, 'utf-8').toString('base64');
+
+  return encoded.match(/.{1,76}/gu) ?? [encoded];
+}
+
+/**
+ * One `Content-Type: ...; charset=utf-8` + `base64` body part.
+ */
+function mimePart(contentType: string, body: string): string[] {
+  return [`Content-Type: ${contentType}; charset=utf-8`, 'Content-Transfer-Encoding: base64', '', ...foldBase64(body)];
+}
+
+/**
+ * The body section of the document: an alternative multipart when both
+ * parts exist, a single typed part when one does, and an empty text
+ * part otherwise. Nested one level deeper inside the mixed container
+ * when the message has attachments.
+ */
+function mimeBodyParts(message: MailMessage, boundary: string, mixed?: string): string[] {
+  const part = (inner: string[]): string[] => (mixed === undefined ? inner : [`--${mixed}`, ...inner, '']);
+
+  if (message.html !== undefined && message.text !== undefined) {
+    return part([
+      `Content-Type: multipart/alternative; boundary="${boundary}"`,
+      '',
+      `--${boundary}`,
+      ...mimePart('text/plain', message.text),
+      '',
+      `--${boundary}`,
+      ...mimePart('text/html', message.html),
+      '',
+      `--${boundary}--`,
+    ]);
+  }
+
+  if (message.html !== undefined) {
+    return part(mimePart('text/html', message.html));
+  }
+
+  if (message.text !== undefined) {
+    return part(mimePart('text/plain', message.text));
+  }
+
+  return part(mimePart('text/plain', ''));
+}
+
+/**
+ * An attachment part: its media type (declared or guessed), base64
+ * content, and the disposition - inline attachments carry their `cid`
+ * so the HTML body can reference them.
+ */
+function mimeAttachment(attachment: ResolvedAttachment): string[] {
+  const contentType = attachment.contentType ?? guessMimeType(attachment.filename) ?? 'application/octet-stream';
+  const inline = attachment.inline === true;
+  const cid = attachment.cid ?? attachment.filename;
+
+  return [
+    `Content-Type: ${contentType}; name="${attachment.filename}"`,
+    'Content-Transfer-Encoding: base64',
+    `Content-Disposition: ${inline ? 'inline' : 'attachment'}; filename="${attachment.filename}"` +
+      (inline ? `; filename*=utf-8''${encodeURIComponent(attachment.filename)}` : ''),
+    ...(inline ? [`Content-ID: <${cid}>`] : []),
+    '',
+    ...foldBase64(attachment.content),
+  ];
 }

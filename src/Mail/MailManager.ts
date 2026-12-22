@@ -4,10 +4,11 @@
  * Mirrors Laravel's Illuminate\Mail\MailManager (over the same Manager
  * pattern as QueueManager/FilesystemManager): a default mailer plus any
  * number of named ones, each assembled from its `mail.mailers.*` entry
- * through a registered transport factory. Callers keep talking to the
- * manager - `mail()->to(...)->send(...)` resolves the default mailer
- * behind it - so switching transports is a config change, not a code
- * change.
+ * through a registered transport factory - log, array, smtp, sendmail,
+ * ses, postmark, resend, failover, roundrobin and anything the app
+ * registers itself. Callers keep talking to the manager -
+ * `mail()->to(...)->send(...)` resolves the default mailer behind it -
+ * so switching transports is a config change, not a code change.
  *
  * @example
  * ```typescript
@@ -26,6 +27,7 @@ import type { RecipientsInput } from '@/Mail/Mailer';
 import type { AddressLike, MailAddress } from '@/Mail/MailMessage';
 import type { MailableLike } from '@/Mail/MessageRenderer';
 import type { PendingMail } from '@/Mail/PendingMail';
+import type { MailHttpLike } from '@/Mail/Transports/MailHttpClient';
 import type { ViewFactory } from '@/View/ViewFactory';
 import { Mailer } from '@/Mail/Mailer';
 import { normalizeAddress } from '@/Mail/MailMessage';
@@ -33,6 +35,12 @@ import { MessageRenderer } from '@/Mail/MessageRenderer';
 import { ArrayTransport } from '@/Mail/Transports/ArrayTransport';
 import { FailoverTransport } from '@/Mail/Transports/FailoverTransport';
 import { LogTransport } from '@/Mail/Transports/LogTransport';
+import { fetchMailHttp } from '@/Mail/Transports/MailHttpClient';
+import { PostmarkTransport } from '@/Mail/Transports/PostmarkTransport';
+import { ResendTransport } from '@/Mail/Transports/ResendTransport';
+import { RoundRobinTransport } from '@/Mail/Transports/RoundRobinTransport';
+import { SendmailTransport } from '@/Mail/Transports/SendmailTransport';
+import { SesTransport } from '@/Mail/Transports/SesTransport';
 import { SmtpTransport } from '@/Mail/Transports/SmtpTransport';
 
 /**
@@ -53,6 +61,12 @@ export interface MailConfig {
   /** The application's "from" address */
   from: MailFromConfig;
 
+  /** The application's default reply-to address (fallback for mailers) */
+  replyTo?: MailFromConfig;
+
+  /** Global redirect address: every message goes here instead (development) */
+  to?: MailFromConfig;
+
   /** Mailer definitions keyed by mailer name */
   mailers: Record<string, MailerConfig>;
 
@@ -64,15 +78,22 @@ export interface MailConfig {
  * Default configuration merged under whatever the app provides,
  * mirroring Laravel's config/mail.php mailer table. The default mailer
  * is `log`: visible in development, and never silently swallows or
- * externally delivers a message.
+ * externally delivers a message. Mailers whose transport needs
+ * credentials (`ses`, `postmark`, `resend`) are declared but stay
+ * unconfigured until the app fills them in - they fail at resolution,
+ * never at boot.
  */
 export const MAIL_DEFAULTS: MailConfig = {
   default: 'log',
   from: { address: 'hello@orchestr.test', name: 'Orchestr' },
   mailers: {
     smtp: { transport: 'smtp', host: 'localhost', port: 25 },
+    sendmail: { transport: 'sendmail' },
     log: { transport: 'log' },
     array: { transport: 'array' },
+    ses: { transport: 'ses' },
+    postmark: { transport: 'postmark' },
+    resend: { transport: 'resend' },
     failover: { transport: 'failover', mailers: ['smtp', 'log'] },
   },
 };
@@ -97,6 +118,8 @@ export class MailManager {
     this.config = {
       default: config.default ?? MAIL_DEFAULTS.default,
       from: { ...MAIL_DEFAULTS.from, ...(config.from ?? {}) },
+      replyTo: config.replyTo,
+      to: config.to,
       mailers: { ...MAIL_DEFAULTS.mailers, ...(config.mailers ?? {}) },
       attachments: config.attachments,
     };
@@ -114,13 +137,34 @@ export class MailManager {
     // connections and tests.
     this.registerTransport('smtp', (config: MailerConfig) => new SmtpTransport(config, config.client));
 
-    // Failover assembles its siblings from the mailer names in its
-    // config through this same manager.
-    this.registerTransport('failover', (config: MailerConfig) => {
-      const names: string[] = Array.isArray(config.mailers) ? config.mailers : [];
+    // A local MTA: binary (config path), argv passed safely (no shell),
+    // serialized message piped to stdin. `runner` replaces the spawn
+    // boundary for tests and exotic hosts.
+    this.registerTransport('sendmail', (config: MailerConfig) => new SendmailTransport(config));
 
-      return new FailoverTransport(names.map((name) => this.transport(name)));
-    });
+    // HTTP-API transports (ses, postmark, resend). Missing credentials
+    // fail here - at mailer resolution, not at boot - and each accepts
+    // an injected client for SDK-shaped injection and tests.
+    this.registerTransport('ses', (config: MailerConfig) => new SesTransport(config, this.resolveHttp(config)));
+
+    this.registerTransport(
+      'postmark',
+      (config: MailerConfig) => new PostmarkTransport(config, this.resolveHttp(config))
+    );
+
+    this.registerTransport('resend', (config: MailerConfig) => new ResendTransport(config, this.resolveHttp(config)));
+
+    // Failover and round-robin assemble their siblings from the mailer
+    // names in their config through this same manager.
+    this.registerTransport(
+      'failover',
+      (config: MailerConfig) => new FailoverTransport(this.namedTransports(config, 'failover'))
+    );
+
+    this.registerTransport(
+      'roundrobin',
+      (config: MailerConfig) => new RoundRobinTransport(this.namedTransports(config, 'roundrobin'))
+    );
   }
 
   /**
@@ -198,9 +242,29 @@ export class MailManager {
 
   /**
    * Forget a built mailer (its transport stays as the driver left it).
+   * Laravel: MailManager::disconnect()
    */
   disconnect(name?: string): void {
+    this.purge(name);
+  }
+
+  /**
+   * Remove a mailer from the cache so the next resolution rebuilds it
+   * from the current configuration.
+   * Laravel: MailManager::purge()
+   */
+  purge(name?: string): void {
     this.mailers.delete(name ?? this.config.default);
+  }
+
+  /**
+   * Forget every built mailer.
+   * Laravel: MailManager::forgetMailers()
+   */
+  forgetMailers(): this {
+    this.mailers.clear();
+
+    return this;
   }
 
   // ==================== Default-mailer delegation ====================
@@ -263,6 +327,54 @@ export class MailManager {
     return this.mailer().text(text, callback);
   }
 
+  /**
+   * Begin a send with cc recipients collected first.
+   * Laravel: Mail::cc()
+   */
+  cc(...recipients: Array<AddressLike | AddressLike[]>): PendingMail {
+    return this.mailer().cc(...recipients);
+  }
+
+  /**
+   * Begin a send with bcc recipients collected first.
+   * Laravel: Mail::bcc()
+   */
+  bcc(...recipients: Array<AddressLike | AddressLike[]>): PendingMail {
+    return this.mailer().bcc(...recipients);
+  }
+
+  /**
+   * Alias of text() on the default mailer.
+   * Laravel: Mail::plain()
+   */
+  plain(text: string, callback?: (message: any) => any): Promise<void> {
+    return this.mailer().plain(text, callback);
+  }
+
+  /**
+   * Redirect every message through the default mailer to one address.
+   * Laravel: Mail::alwaysTo()
+   */
+  alwaysTo(address: AddressLike, name?: string): void {
+    this.mailer().alwaysTo(address, name);
+  }
+
+  /**
+   * Force the sender of every message through the default mailer.
+   * Laravel: Mail::alwaysFrom()
+   */
+  alwaysFrom(address: AddressLike, name?: string): void {
+    this.mailer().alwaysFrom(address, name);
+  }
+
+  /**
+   * Force the reply-to of every message through the default mailer.
+   * Laravel: Mail::alwaysReplyTo()
+   */
+  alwaysReplyTo(address: AddressLike, name?: string): void {
+    this.mailer().alwaysReplyTo(address, name);
+  }
+
   // ==================== Internals ====================
 
   /**
@@ -287,30 +399,94 @@ export class MailManager {
 
     const transport = factory(config, name);
 
-    return new Mailer(transport, this.createRenderer(), {
+    // Per-mailer envelope addresses, falling back to the global ones
+    // (Laravel's setGlobalAddress pass: `from`/`replyTo`/`to` keys).
+    const from = this.addressFrom(config.from) ?? this.defaultFrom();
+    const replyTo = this.addressFrom(config.replyTo ?? config.reply_to) ?? this.defaultReplyTo();
+
+    const mailer = new Mailer(transport, this.createRenderer(from, replyTo), {
       name,
-      from: this.defaultFrom(),
+      from,
       queue: () => this.resolveQueue(),
+      events: () => this.resolveEvents(),
+      translator: () => this.resolveTranslator(),
     });
+
+    // A mailer-level (or global `mail.to`) redirect - Laravel's global
+    // "to" address, applied per mailer.
+    const redirect = this.addressFrom(config.to ?? this.config.to);
+
+    if (redirect) {
+      mailer.alwaysTo(redirect.address, redirect.name);
+    }
+
+    return mailer;
+  }
+
+  /**
+   * Transports named by a failover/roundrobin `mailers` config entry,
+   * resolved through this manager. Validated at resolution: an unknown
+   * mailer name or an empty list fails clearly here, never at boot.
+   */
+  protected namedTransports(config: MailerConfig, label: string): Transport[] {
+    if (config.mailers === undefined || !Array.isArray(config.mailers)) {
+      throw new Error(`The ${label} mail transport requires a mailers array.`);
+    }
+
+    if (config.mailers.length === 0) {
+      throw new Error(`The ${label} mail transport requires at least one mailer.`);
+    }
+
+    return config.mailers.map((name: string) => this.transport(name));
+  }
+
+  /**
+   * The HTTP client for the API transports: an injected `http` config
+   * key first, then the container's Http factory (so `Http.fake()`
+   * records these requests), then a bare fetch adapter.
+   */
+  protected resolveHttp(config?: MailerConfig): MailHttpLike {
+    return config?.http ?? this.resolveService<MailHttpLike>('http') ?? fetchMailHttp();
+  }
+
+  /**
+   * A configured `{ address, name }` bag as a message address, when it
+   * carries an address at all.
+   */
+  protected addressFrom(value: unknown): MailAddress | undefined {
+    if (value && typeof value === 'object' && 'address' in value && (value as MailFromConfig).address) {
+      return normalizeAddress(value as AddressLike);
+    }
+
+    return undefined;
+  }
+
+  /**
+   * The configured reply-to, when `mail.replyTo` carries an address.
+   */
+  protected defaultReplyTo(): MailAddress | undefined {
+    return this.addressFrom(this.config.replyTo);
   }
 
   /**
    * The configured sender, when `mail.from` carries an address.
    */
   protected defaultFrom(): MailAddress | undefined {
-    return this.config.from?.address ? normalizeAddress(this.config.from) : undefined;
+    return this.addressFrom(this.config.from);
   }
 
   /**
    * One renderer configuration for every mailer this manager builds;
    * its dependencies (views, disks, default from) are resolved lazily so
-   * registration order does not matter (DRY: one renderer path).
+   * registration order does not matter (DRY: one renderer path). The
+   * sender and reply-to fallbacks are the mailer's own resolved values.
    */
-  protected createRenderer(): MessageRenderer {
+  protected createRenderer(from?: MailAddress, replyTo?: MailAddress): MessageRenderer {
     return new MessageRenderer({
       views: () => this.resolveViews(),
       disks: (disk?: string) => this.resolveDisk(disk),
-      from: this.defaultFrom(),
+      from,
+      replyTo,
       attachmentDisk: this.config.attachments?.disk,
     });
   }
@@ -320,6 +496,20 @@ export class MailManager {
    */
   protected resolveViews(): ViewFactory | null {
     return this.resolveService<ViewFactory>('view');
+  }
+
+  /**
+   * The registered event dispatcher for MessageSending et al., or null.
+   */
+  protected resolveEvents(): any {
+    return this.resolveService('events');
+  }
+
+  /**
+   * The registered translator, for mailable locale swaps, or null.
+   */
+  protected resolveTranslator(): any {
+    return this.resolveService('translator');
   }
 
   /**

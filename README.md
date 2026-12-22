@@ -2595,8 +2595,15 @@ renders a `Mailable` through the Blade view layer and hands the finished
 and the outside world (OCP). Built-in transports: `log` (writes the
 rendered message to the log), `array` (keeps messages for assertions),
 `smtp` (the optional `nodemailer` peer dependency, imported lazily like
-`ioredis` for the redis queue) and `failover` (tries its named siblings
-in order).
+`ioredis` for the redis queue), `sendmail` (a local MTA binary, argv
+passed safely with the serialized message on stdin), `ses` (signed
+requests to the AWS SES JSON API, or an injected SDK-shaped client),
+`postmark` and `resend` (their HTTP email APIs through the `http`
+binding, so `Http.fake()` records them), `failover` (its first healthy
+named mailer) and `roundrobin` (rotates deterministically across its
+named mailers). Unknown transports and missing credentials fail when the
+mailer resolves, never at boot; each mailer may carry its own `from`,
+`replyTo` and redirect-`to` envelope config.
 
 ```typescript
 import { ConfigServiceProvider, MailServiceProvider, Mailable } from '@orchestr-sh/orchestr';
@@ -2610,7 +2617,12 @@ app.register(new ConfigServiceProvider(app, {
       smtp: { transport: 'smtp', host: 'smtp.example.com', port: 587, auth: { user: 'key', pass: 'secret' } },
       log: { transport: 'log' },
       array: { transport: 'array' },
+      ses: { transport: 'ses', key: 'AKIA...', secret: '...', region: 'us-east-1' },
+      postmark: { transport: 'postmark', token: '...' },
+      resend: { transport: 'resend', key: 're_...' },
+      marketing: { transport: 'array', from: { address: 'brand@app.test' }, to: { address: 'devnull@app.test' } },
       failover: { transport: 'failover', mailers: ['smtp', 'log'] },
+      roundrobin: { transport: 'roundrobin', mailers: ['smtp', 'ses'] },
     },
     attachments: { disk: 'public' }, // default disk for attachFromStorage
   },
@@ -2634,9 +2646,32 @@ class WelcomeMail extends Mailable {
 
 await Mail.to(user.email).send(new WelcomeMail(user)); // default mailer
 await Mail.mailer('failover').send(new WelcomeMail(user)); // named mailer
+await Mail.to(user.email).subject('Override').locale('de').send(new WelcomeMail(user)); // per-send choices
 await Mail.queue(new WelcomeMail(user), ['ada@example.com']); // via the queue subsystem
 await Mail.later(60, new WelcomeMail(user)); // delayed
 await Mail.raw('Ping', '<p>Pong</p>', (m) => m.addTo('ops@app.test')); // no mailable
+```
+
+Every delivery runs through events: `MessageSending` fires before the
+transport sees the message (listeners may mutate it, or cancel the send
+by returning `false`), `MessageSent` only after a success, and
+`MessageFailed` on the failure path - including queued sends whose job
+fails, which also invokes the mailable's own `failed()` hook. Mailers
+also take `alwaysTo` / `alwaysFrom` / `alwaysReplyTo` overrides (the
+redirect keeps the original addressing in `X-Original-*` headers) and
+per-mailer `always(callback)` hooks:
+
+```typescript
+import { Event } from '@orchestr-sh/orchestr/Facades';
+import { MessageSending } from '@orchestr-sh/orchestr';
+
+Event.listen(MessageSending, (event) => {
+  if (event.message.recipients().some((r) => r.address.endsWith('@bounced.test'))) {
+    return false; // cancel the send
+  }
+});
+
+Mail.mailer('log').alwaysTo('devmail@app.test'); // development capture
 ```
 
 `content()` may also call the fluent builders instead of returning
@@ -2676,8 +2711,9 @@ Custom transports register beside the built-ins:
 mail().registerTransport('webhook', (config) => new WebhookTransport(config.url));
 ```
 
-and `Mail.fake()` swaps the mailer for the recorder with the usual
-assertions (see [Testing](#testing)).
+and `Mail.fake()` swaps the mailer for the recorder without ever
+touching a transport - `assertSent` / `assertSentTo` / `assertQueued` /
+`assertSentThrough` and their negatives (see [Testing](#testing)).
 
 ## Notifications
 
