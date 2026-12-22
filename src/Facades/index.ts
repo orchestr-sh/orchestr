@@ -27,4 +27,5 @@ export { Broadcast } from './Broadcast';
 export { Http } from './Http';
 export { Lang } from './Lang';
 export { Process } from './Process';
+export { Concurrency } from './Concurrency';
 export { Context } from './Context';

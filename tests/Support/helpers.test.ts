@@ -296,6 +296,9 @@ describe('Support helpers', () => {
 });
 
 describe('package entry point', () => {
+  // The dynamic import pulls in the whole transformed entry graph; under a
+  // fully loaded parallel run that can exceed the default 5s budget without
+  // indicating any real problem with the exports themselves.
   it('exports the new Support utilities and helpers', async () => {
     const entry = await import('@/index');
 
@@ -329,5 +332,5 @@ describe('package entry point', () => {
     expect(entry.Arr.get({ a: { b: [{ c: 1 }] } }, 'a.b.0.c')).toBe(1);
     expect(entry.Number.ordinal(21)).toBe('21st');
     expect(entry.collect([1, 2])).toBeInstanceOf(entry.Collection);
-  });
+  }, 20000);
 });
