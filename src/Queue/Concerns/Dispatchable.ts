@@ -5,7 +5,9 @@
  * Similar to the Event Dispatchable mixin, but for queue jobs.
  */
 
+import type { DeferredCallbackRegistryContract } from '@/Concurrency/Contracts/DeferredCallbackRegistry';
 import type { QueueManager } from '@/Queue/QueueManager';
+import { DeferredCallback } from '@/Concurrency/DeferredCallback';
 import { PendingDispatch } from '@/Queue/PendingDispatch';
 import { Facade } from '@/Support/Facade';
 
@@ -68,6 +70,11 @@ export class JobDispatchable {
 
   /**
    * Dispatch the job after the response is sent to the browser
+   *
+   * Parks the job in the deferred-callback registry (the true after-response
+   * seam the HTTP/console kernels scope and flush) when the Concurrency
+   * component is registered; plain scripts without that binding fall back to
+   * running it after the current tick, the historic behaviour.
    */
   static dispatchAfterResponse(...args: any[]): void {
     const app = Facade.getFacadeApplication();
@@ -78,10 +85,23 @@ export class JobDispatchable {
     const manager = app.make<QueueManager>('queue');
     const instance = new (this as any)(...args);
 
-    // Use setImmediate/nextTick to execute after the current response
+    const run = async (): Promise<void> => {
+      await manager.dispatchSync(instance);
+    };
+
+    if (app.bound('concurrency.deferred')) {
+      const registry = app.make<DeferredCallbackRegistryContract>('concurrency.deferred');
+
+      // `always`: Laravel's terminate-time dispatch runs whatever the response
+      // status was; failures are reported by the registry's reporter.
+      registry.push(new DeferredCallback(run, instance.displayName(), true));
+      return;
+    }
+
+    // No after-response seam registered: execute after the current tick.
     setImmediate(async () => {
       try {
-        await manager.dispatchSync(instance);
+        await run();
       } catch (error) {
         console.error(`[Queue] Failed to dispatch after response: ${instance.displayName()}`, error);
       }

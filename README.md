@@ -4087,7 +4087,7 @@ await ProcessPodcast.dispatchUnless(podcast.isProcessed, podcastId);
 // Synchronous dispatch (runs immediately)
 await ProcessPodcast.dispatchSync(podcastId);
 
-// Using Queue/Bus facades
+// Using the Queue facade
 import { QueueFacade as Queue, Bus } from '@orchestr-sh/orchestr';
 
 await Queue.push(new ProcessPodcast(podcastId));
@@ -4096,6 +4096,60 @@ await Queue.later(60, new ProcessPodcast(podcastId));
 
 await Bus.dispatch(new ProcessPodcast(podcastId));
 await Bus.dispatchSync(new ProcessPodcast(podcastId));
+```
+
+### Command Bus
+
+`Bus` is a first-class command dispatcher (bound as the `bus` service via
+`BusServiceProvider`, independently from `queue`). Commands run synchronously
+unless they are explicitly queueable — jobs extending `Job` or classes marked
+`queued = true` — so a plain command never lands on the default queue:
+
+```typescript
+// Self-handled synchronous command: runs immediately
+class UpdatePodcast {
+  constructor(public podcastId: number) {}
+
+  async handle(): Promise<string> {
+    return `updated-${this.podcastId}`;
+  }
+}
+
+const result = await Bus.dispatch(new UpdatePodcast(1));
+
+// Mapped handlers keep commands and logic separate, with container injection
+class ImportPodcast {
+  constructor(public path: string) {}
+}
+
+class ImportPodcastHandler {
+  constructor(private readonly storage: StorageManager) {} // injected
+
+  async handle(command: ImportPodcast): Promise<void> {
+    await this.storage.get(command.path);
+  }
+}
+
+Bus.map([[ImportPodcast, ImportPodcastHandler]]);
+
+// Other dispatch modes
+await Bus.dispatchNow(new ImportPodcast('a.csv')); // always in-process
+await Bus.dispatchToQueue(new ProcessPodcast(1)); // always via QueueManager
+Bus.dispatchAfterResponse(new SendReceipt(1)); // runs after the response is sent
+await Bus.dispatchAfterCommit(new AuditAction(1)); // discarded on rollback
+```
+
+Queueable commands ride the existing queue behaviour unchanged: connection,
+queue and delay routing, unique locks, `afterCommit`, chains and batches.
+Command middleware (distinct from per-job worker middleware) wraps dispatch:
+
+```typescript
+Bus.pipeThrough([
+  (command, next) => {
+    console.log('dispatching', command.constructor.name);
+    return next(command); // skipping next() short-circuits the dispatch
+  },
+]);
 ```
 
 ### Job Middleware
