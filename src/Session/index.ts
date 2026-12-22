@@ -3,7 +3,9 @@
  *
  * Laravel-compatible sessions: a Store contract with array, file and
  * cookie drivers, a SessionManager, the StartSession/VerifyCsrfToken
- * middleware and the session service provider.
+ * middleware and the session service provider. Forgery protection itself
+ * lives in the framework HTTP layer (PreventRequestForgery); the CSRF
+ * exports here are its compatibility aliases.
  */
 
 // Core

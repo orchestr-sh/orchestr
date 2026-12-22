@@ -64,6 +64,7 @@ export {
   httpStatusText,
   NotFoundHttpException,
   AccessDeniedHttpException,
+  OriginMismatchException,
   AuthenticationException,
   ThrottleRequestsException,
   ModelNotFoundException,
@@ -980,6 +981,15 @@ export {
   MAINTENANCE_COOKIE,
 } from './Foundation/Http/Middleware/PreventRequestsDuringMaintenance';
 export type { MaintenanceMiddlewareConfig } from './Foundation/Http/Middleware/PreventRequestsDuringMaintenance';
+
+// Foundation - Request Forgery Protection (CSRF)
+export {
+  PreventRequestForgery,
+  PreventRequestForgeryMiddleware,
+  makePreventRequestForgery,
+  ValidateCsrfToken,
+} from './Foundation/Http/Middleware/PreventRequestForgery';
+export type { RequestForgeryOptions } from './Foundation/Http/Middleware/PreventRequestForgery';
 
 // Cache Contracts
 export type { Store as CacheStore } from './Cache/Contracts/Store';
