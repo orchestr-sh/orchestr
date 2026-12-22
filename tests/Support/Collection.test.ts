@@ -755,5 +755,8 @@ describe('package entry point', () => {
         .all()
     ).toEqual([2, 4, 6]);
     expect(pkg.EnsembleCollection).toBe(EnsembleCollection);
-  });
+    expect(pkg.Image).toBeDefined();
+    expect(pkg.ImageServiceProvider).toBeDefined();
+    expect(pkg.ImageManager).toBeDefined();
+  }, 20000); // the dynamic import pulls in the whole transformed entry graph
 });

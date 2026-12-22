@@ -32,6 +32,7 @@ Requires Node `^22.18.0 || >=24.0.0` and TypeScript `>=5`.
 - [Password Resets & Email Verification](#password-resets--email-verification)
 - [Authorization](#authorization)
 - [Filesystem & File Uploads](#filesystem--file-uploads)
+- [Image Processing](#image-processing)
 - [Mail](#mail)
 - [Notifications](#notifications)
 - [HTTP Client](#http-client)
@@ -2424,6 +2425,71 @@ Upload validation is wired into the existing rules: `file`, `image`, `mimes`,
 `mimetypes`, `dimensions` and the kilobyte `min`/`max`/`size` checks read the
 upload's bytes (magic-byte MIME sniffing and image headers), so a text file
 renamed `.png` fails `image` and a 4 MB upload fails `max:1024`.
+
+## Image Processing
+
+`Image` ports Laravel 13's `Illuminate\Image`: the fluent handle records every
+edit as an immutable transformation descriptor in declaration order,
+`ImagePipeline` validates those descriptors and the memory budget against
+header metadata only, and a driver does the pixel work. The bundled `sharp`
+backend is an optional peer dependency that is resolved lazily, so a missing
+install surfaces one actionable `npm install sharp` message instead of a
+module-resolution stack trace. Registering another GD/Imagick-style backend
+means implementing the `ImageDriver` contract - `Image` and the pipeline never
+change (OCP), and custom transformations reach handles through the
+`registerTransformation` registry plus `image.apply(name, args)`:
+
+```typescript
+import { Config, ConfigServiceProvider, Image, ImageServiceProvider } from '@orchestr-sh/orchestr';
+
+app.instance('config', new Config({
+  image: {
+    driver: 'sharp',
+    limits: { maxPixels: 40_000_000, maxInputBytes: 16 * 1024 * 1024 }, // memory guards
+    output: { quality: 85, metadata: 'strip' },
+  },
+}));
+app.register(ImageServiceProvider); // binds the manager as 'image'
+
+const image = Image.from('photos/cuba.jpg')
+  .resize(320, 240)
+  .cover(100, 100)
+  .grayscale()
+  .blur(5);
+
+const webp = await image.toBuffer('webp', 80); // explicit format + quality
+await image.save('photos/cuba-thumb.webp');     // or save(path, quality)
+await image.toDataUrl({ format: 'jpeg' });      // base64 data URL
+```
+
+Transformations match Laravel's set - `resize`, `scale`, `crop`, `cover`,
+`contain`, `orient`, `rotate`, `flipHorizontally`, `flipVertically`,
+`grayscale`, `blur`, `sharpen` - and each returns a new handle, so a plan can
+be branched before it is executed. Inputs are file paths, Buffers, or readable
+streams; the source format comes from magic bytes (a text file renamed `.png`
+fails immediately, never trusted by name), and dimensions, crop coordinates
+(checked against the size the crop will *actually* see, through the projected
+plan), rotation angles, blur/sharpen amounts, quality and target formats are
+validated with clear `InvalidTransformationException` /
+`InvalidOutputOptionsException` messages. Oversized images fail before pixels
+are decoded: `image.limits.maxInputBytes` bounds path stats, buffer sizes and
+stream reads, `maxPixels` bounds the header-reported dimensions
+(`ImageSizeExceededException`).
+
+Responses are served without buffering twice - the single encoded buffer rides
+straight onto the transport:
+
+```typescript
+Route.get('/preview/:id', (req) => Image.from(path).cover(640, 480).response('preview.webp'));
+Route.get('/download/:id', (req) => Image.from(path).format('jpeg').download('photo.jpg'));
+Route.get('/stream/:id', () => Image.from(path).stream()); // StreamedResponse, one encode
+```
+
+`response()` sends inline, `download()` attaches, and `stream()` defers the
+encode to the response callback; `preserveMetadata()` / `stripMetadata()` make
+EXIF handling explicit (strip is the default). `ImageManager::extend()` and the
+`Image` facade mirror Laravel's seams the same way the hashing and filesystem
+managers do.
 
 ## Mail
 
@@ -5592,6 +5658,7 @@ npx orchestr deploy:rollback              # point the project back to the previo
 - ✅ Password Resets & Email Verification (`Password` facade / `password()` helper - broker with hashed `password_reset_tokens`, expiry + throttling, signed reset-link mail, `password.*` routes, `MustVerifyEmail` concern, signed `verification.verify` URLs, `verified` middleware, throttled resend, `EmailVerificationRequest`)
 - ✅ Authorization (Gate, policies, `can` middleware, gate-backed validation rules)
 - ✅ Filesystem & Uploads (local/public/null disks, path-traversal protection, atomic writes, multipart parsing, UploadedFile storage, upload validation rules)
+- ✅ Image Processing (`Image` facade / manager - Laravel-shaped immutable transformation descriptors (resize, scale, crop, cover, contain, orient, rotate, flips, grayscale, blur, sharpen) applied in declaration order by `ImagePipeline`, path/Buffer/stream inputs with magic-byte format detection, Buffer/data-URL/save/streamed-and-inline/download response outputs with explicit format/quality/metadata, header-level pixel & byte budgets that reject oversized sources before decoding, clear validation exceptions, and the optional `sharp` peer dependency behind an extensible `ImageDriver` contract)
 - ✅ Mail (Mailables rendered through the view system, smtp/log/array/failover transports, storage-disk attachments, queued delivery, fakes & assertions)
 - ✅ Notifications (mail/database/broadcast channels, `Notifiable` models, on-demand routing, stored `DatabaseNotification` rows, queued sends, `NotificationSent`/`NotificationFailed` events, fakes & assertions)
 - ✅ HTTP Client (`Http` facade / `http()` helper - fluent PendingRequest, verbs, JSON/form/multipart bodies, auth headers, digest challenge, sinks, retries with backoff, `throw`/`throwIf`/`retryWhen` hooks, fakes with pattern stubs, sequences & assertions, pluggable `Transport` over Node's `fetch`)
