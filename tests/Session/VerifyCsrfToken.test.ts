@@ -9,6 +9,13 @@ import { ArraySessionStore } from '@/Session/Stores/ArraySessionStore';
 import { TokenMismatchException } from '@/Session/TokenMismatchException';
 import { createApp, cookieHeader, cookieValue, handle } from './support';
 
+/**
+ * The historical CSRF middleware surface: VerifyCsrfToken /
+ * makeVerifyCsrfToken are compatibility aliases of the framework's
+ * PreventRequestForgery, so these cases double as the alias tests. The
+ * origin-aware behaviour itself is covered in
+ * tests/Foundation/Http/Middleware/PreventRequestForgery.test.ts.
+ */
 describe('VerifyCsrfToken middleware', () => {
   interface Harness {
     router: Router;

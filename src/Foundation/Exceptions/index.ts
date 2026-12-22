@@ -3,6 +3,7 @@ export type { ExceptionDetails, ExceptionRenderer } from './Renderer';
 export { HttpException, httpStatusText } from './HttpException';
 export { NotFoundHttpException } from './NotFoundHttpException';
 export { AccessDeniedHttpException } from './AccessDeniedHttpException';
+export { OriginMismatchException } from './OriginMismatchException';
 export { AuthenticationException } from './AuthenticationException';
 export { ThrottleRequestsException } from './ThrottleRequestsException';
 export { ModelNotFoundException } from './ModelNotFoundException';

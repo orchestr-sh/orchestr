@@ -1878,7 +1878,7 @@ import {
   ConfigServiceProvider,
   SessionServiceProvider,
   StartSession,
-  VerifyCsrfToken,
+  PreventRequestForgeryMiddleware, // VerifyCsrfToken remains as an alias
   Session,
   session,
 } from '@orchestr-sh/orchestr';
@@ -1896,7 +1896,7 @@ app.register(new ConfigServiceProvider(app, {
 }));
 
 app.register(SessionServiceProvider);
-kernel.use([StartSession, VerifyCsrfToken]); // use() takes one middleware or an array
+kernel.use([StartSession, PreventRequestForgeryMiddleware]); // use() takes one middleware or an array
 
 Route.post('/login', (req) => {
   req.session().regenerate(); // new ID + token on login, data preserved
@@ -1905,17 +1905,30 @@ Route.post('/login', (req) => {
 });
 ```
 
-CSRF middleware rejects unsafe methods without the session token - accepted via
-the `_token` input, the `X-CSRF-TOKEN` header, or the `X-XSRF-TOKEN` header
-mirroring the readable `XSRF-TOKEN` cookie it sets for SPAs - with a 419 (Page
-Expired). Exclude URIs through `config.csrf.except` (wildcards allowed) or
-`makeVerifyCsrfToken({ except: [...] })`, and read the token in forms with
-`csrf_token()` / `csrf_field()`:
+CSRF middleware (`PreventRequestForgeryMiddleware`, Laravel 13's
+`PreventRequestForgery`) rejects unsafe methods unless the request vouches for
+itself: `Sec-Fetch-Site: same-origin` passes on its own (add `same-site` with
+`PreventRequestForgery.allowSameSite()`), and anything else must carry the
+session token via the `_token` input, the `X-CSRF-TOKEN` header, or the
+`X-XSRF-TOKEN` header mirroring the readable `XSRF-TOKEN` cookie it sets for
+SPAs - failing both answers 419 (Page Expired). `HEAD`, `GET` and `OPTIONS` are
+never challenged, and neither are URIs through `config.csrf.except` (wildcards
+allowed), `makePreventRequestForgery({ except: [...] })`, or the static
+`PreventRequestForgery.except([...])`. `useOriginOnly()` (or
+`PreventRequestForgery.originOnly = true`) drops the token fallback entirely -
+an untrusted origin then answers 403 - and stops handing out the cookie.
+`VerifyCsrfToken` / `makeVerifyCsrfToken` remain as aliases of the same
+middleware, and `PreventRequestForgery.flushState()` clears the static hooks
+between tests. Read the token in forms with `csrf_token()` / `csrf_field()`:
 
 ```typescript
-import { csrf_field } from '@orchestr-sh/orchestr';
+import { csrf_field, PreventRequestForgery } from '@orchestr-sh/orchestr';
 
 Route.get('/charge', () => `<form method="POST" action="/charge">${csrf_field()}</form>`);
+
+// Subdomain apps trust the site, and a test suite starts each case clean
+PreventRequestForgery.allowSameSite();
+PreventRequestForgery.flushState();
 ```
 
 ## Cookies
