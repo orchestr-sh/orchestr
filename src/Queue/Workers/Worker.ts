@@ -18,6 +18,7 @@ import type { Job } from '@/Queue/Job';
 import type { JobMiddleware } from '@/Queue/Middleware/JobMiddleware';
 import type { QueueManager } from '@/Queue/QueueManager';
 import type { UniqueLockToken } from '@/Queue/UniqueLock';
+import { recordBatchJobOutcome } from '@/Queue/Concerns/RecordsBatchedJobs';
 import { JobProcessed } from '@/Queue/Events/JobProcessed';
 import { JobProcessing } from '@/Queue/Events/JobProcessing';
 import { TimeoutExceededException } from '@/Queue/Exceptions/TimeoutExceededException';
@@ -211,6 +212,13 @@ export class Worker {
         if (job.isDeleted()) {
           await driver.delete(rawJob.id);
           await this.releaseUniqueLock(this.uniqueLockTokenFor(payload));
+
+          if (job.hasFailed()) {
+            await this.recordBatchJobFailure(payload, job, job.failureError());
+          } else {
+            await this.recordBatchJobCompletion(payload, job);
+          }
+
           return;
         }
 
@@ -219,6 +227,16 @@ export class Worker {
 
         // ShouldBeUnique jobs hold their lock until they finish processing
         await this.releaseUniqueLock(this.uniqueLockTokenFor(payload));
+
+        // Laravel: CallQueuedHandler::ensureSuccessfulBatchJobIsRecorded() -
+        // a job that completed (or deleted itself) counts in its batch
+        // exactly once; retried attempts never reach this point. A job that
+        // called fail() mid-run is accounted as a failure instead.
+        if (job.hasFailed()) {
+          await this.recordBatchJobFailure(payload, job, job.failureError());
+        } else {
+          await this.recordBatchJobCompletion(payload, job);
+        }
 
         // Fire after callbacks
         this.manager.fireAfterCallbacks(connectionName, job);
@@ -404,6 +422,12 @@ export class Worker {
     // A unique job that will never run again releases its lock
     await this.releaseUniqueLock(this.uniqueLockTokenFor(payload));
 
+    // Laravel: CallQueuedHandler::failed() -> ensureFailedBatchJobIsRecorded().
+    // Only permanent failures touch the batch; released-for-retry attempts
+    // leave the pending count alone until this job either succeeds or fails
+    // for the last time.
+    await this.recordBatchJobFailure(payload, job, error);
+
     // Call the job's failed method
     if (job.failed) {
       try {
@@ -437,6 +461,20 @@ export class Worker {
     }
 
     return { key: payload.lockKey, owner: payload.lockOwner };
+  }
+
+  /**
+   * Laravel: CallQueuedHandler::ensureSuccessfulBatchJobIsRecorded()
+   */
+  protected async recordBatchJobCompletion(payload: JobPayloadData, job: Job): Promise<void> {
+    await recordBatchJobOutcome(this.app, payload, job, { type: 'success' });
+  }
+
+  /**
+   * Laravel: CallQueuedHandler::ensureFailedBatchJobIsRecorded()
+   */
+  protected async recordBatchJobFailure(payload: JobPayloadData, job: Job, error: Error): Promise<void> {
+    await recordBatchJobOutcome(this.app, payload, job, { type: 'failure', error });
   }
 
   /**

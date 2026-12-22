@@ -46,11 +46,12 @@
  * ```
  */
 
+import type { Batch } from '@/Bus/Batch';
 import type { BusMiddlewarePipe } from '@/Bus/Contracts/BusMiddleware';
 import type { CommandHandlerPairs } from '@/Bus/Mapper';
 import type { HandlerTarget } from '@/Bus/Mapper';
+import type { PendingBatch } from '@/Bus/PendingBatch';
 import type { Application } from '@/Foundation/Application';
-import type { PendingBatch } from '@/Queue/Batching/PendingBatch';
 import type { Job } from '@/Queue/Job';
 import type { PendingChain } from '@/Queue/PendingChain';
 import type { QueueManager } from '@/Queue/QueueManager';
@@ -374,6 +375,24 @@ class BusFacadeClass extends Facade {
    */
   static batch(jobs: Job[]): PendingBatch {
     return this.dispatcher().batch(jobs);
+  }
+
+  /**
+   * Retrieve a dispatched batch by id from persistent storage: works across
+   * processes (the queue config's `batching` table backs it).
+   * Laravel: Bus::findBatch()
+   */
+  static findBatch(batchId: string): Promise<Batch | null> {
+    return this.dispatcher().findBatch(batchId);
+  }
+
+  /**
+   * Register a named batch callback (`Bus.batch(...).then('name')`) so any
+   * process that registers the same name can fire it. Closures passed to the
+   * pending batch remain process-local; nothing executable is stored.
+   */
+  static registerBatchCallback(name: string, callback: (batch: Batch, error?: Error) => any): Dispatcher {
+    return this.dispatcher().registerBatchCallback(name, callback);
   }
 }
 

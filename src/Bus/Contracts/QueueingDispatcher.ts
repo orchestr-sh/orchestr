@@ -6,8 +6,9 @@
  * Illuminate\Contracts\Bus\QueueingDispatcher.
  */
 
-import type { PendingBatch } from '@/Queue/Batching/PendingBatch';
 import type { Job } from '@/Queue/Job';
+import type { Batch } from '../Batch';
+import type { PendingBatch } from '../PendingBatch';
 import type { DispatcherContract } from './Dispatcher';
 
 export interface QueueingDispatcherContract extends DispatcherContract {
@@ -22,4 +23,10 @@ export interface QueueingDispatcherContract extends DispatcherContract {
    * Create a new batch of queueable jobs
    */
   batch(jobs: Job[]): PendingBatch;
+
+  /**
+   * Retrieve a dispatched batch by id from persistent storage
+   * Laravel: Bus::findBatch()
+   */
+  findBatch(batchId: string): Promise<Batch | null>;
 }

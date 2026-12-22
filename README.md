@@ -3848,7 +3848,7 @@ All commands run via `npx orchestr` (or `orchestr` when installed globally). The
 | `queue:table` | Create the jobs table migration |
 | `queue:failed-table` | Create the failed_jobs table migration |
 | `queue:batches-table` | Create the job_batches table migration |
-| `queue:prune-batches` | Prune stale batches (`--hours=24`) |
+| `queue:prune-batches` | Prune stale batches (`--hours=24`, `--unfinished`, `--cancelled`) |
 | `queue:prune-failed` | Prune old failed jobs (`--hours=48`) |
 | `cache:clear [store]` | Flush the cache (default store, or e.g. `cache:clear redis`) |
 | `cache:forget <key> [store]` | Forget one key |
@@ -4258,7 +4258,11 @@ await Bus.chain([
 
 ### Job Batching
 
-Execute jobs concurrently with progress tracking:
+Execute jobs concurrently with progress tracking. Batches are **persistent**:
+`dispatch()` stores a record in the configured `queue.batching` table *before*
+any job is pushed, every job payload carries the batch id, and queue workers
+update the same record as jobs succeed or fail permanently - so `Bus.findBatch`
+works from any process (dispatch app, worker, console command):
 
 ```typescript
 import { Bus } from '@orchestr-sh/orchestr';
@@ -4287,7 +4291,47 @@ const batch = await Bus.batch([
 console.log(`Progress: ${batch.progress()}%`);
 console.log(`Pending: ${batch.pendingJobs}`);
 console.log(`Failed: ${batch.failedJobs}`);
+
+// ...or re-read the stored state at any time
+const fresh = await Bus.findBatch(batch.id);
 ```
+
+Create the backing table with the migration stub, and schedule pruning of old
+finished batches:
+
+```bash
+npx orchestr queue:batches-table   # creates the job_batches migration
+npx orchestr queue:prune-batches --hours=24
+```
+
+**Worker semantics** (matching Laravel):
+
+- Ordinary retry attempts never touch the pending count; only success and the
+  final failure record a job, and repository updates are atomic, so concurrent
+  workers cannot drive counts negative or fire completion callbacks twice.
+- A failed job stays counted as pending until it succeeds (e.g. via
+  `queue:retry`), so `pendingJobs - failedJobs === 0` means "every job ran".
+- By default the first permanent failure **cancels** the batch (pending jobs
+  check `batch().cancelled()` and bail); `.allowFailures()` keeps it running.
+- `batch.add(jobs)` extends a live batch from anywhere; adding to a finished
+  or cancelled batch throws.
+
+**Callbacks across processes**: JavaScript closures are never serialized into
+the batch row. Callbacks passed directly to `.then()/.catch()/.finally()` are
+process-local (they fire in the dispatching application only). To have worker
+processes run them, register them by name on every process that should fire
+them and pass the name instead:
+
+```typescript
+// Registered at boot in the dispatcher AND every worker process
+Bus.registerBatchCallback('imports:done', (batch) => notifyOwner(batch.id));
+
+await Bus.batch(rows).then('imports:done').dispatch();
+```
+
+The batch classes live in `src/Bus` (`Batch`, `PendingBatch`,
+`BatchRepository`, `DatabaseBatchRepository`); the historical
+`src/Queue/Batching` import paths remain as compatibility re-exports.
 
 ### Running Workers
 

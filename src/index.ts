@@ -794,7 +794,8 @@ export { ThrottlesExceptions } from './Queue/Middleware/ThrottlesExceptions';
 export type { FailedJobProvider, FailedJobRecord } from './Queue/Failed/FailedJobProvider';
 export { DatabaseFailedJobProvider } from './Queue/Failed/DatabaseFailedJobProvider';
 
-// Queue Batching
+// Queue Batching (implementation lives in src/Bus; these are the historical
+// compatibility re-exports - see ./Bus below for the canonical surface)
 export { Batch } from './Queue/Batching/Batch';
 export { PendingBatch } from './Queue/Batching/PendingBatch';
 
@@ -832,6 +833,15 @@ export type {
 } from './Bus/Contracts/BusMiddleware';
 export type { DispatcherContract as BusDispatcherContract } from './Bus/Contracts/Dispatcher';
 export type { QueueingDispatcherContract as BusQueueingDispatcherContract } from './Bus/Contracts/QueueingDispatcher';
+export { BatchFactory } from './Bus/BatchFactory';
+export { UpdatedBatchJobCounts } from './Bus/UpdatedBatchJobCounts';
+export { DatabaseBatchRepository } from './Bus/DatabaseBatchRepository';
+export { InMemoryBatchRepository } from './Bus/InMemoryBatchRepository';
+export { BatchCallbackRegistry, BATCH_CALLBACK_REGISTRY } from './Bus/BatchCallbackRegistry';
+export { BATCH_REPOSITORY, makeBatchRepository, resolveBatchRepository } from './Bus/BatchRepositoryResolver';
+export type { BatchRepository, StorablePendingBatch } from './Bus/BatchRepository';
+export type { BatchOptions, BatchAttributes, BatchCallback, LegacyBatchOptions } from './Bus/Batch';
+export { BatchDispatched, BatchFinished, BatchCanceled } from './Bus/Events';
 
 // Bus Testing
 export { BusFake } from './Support/Testing/Fakes/BusFake';

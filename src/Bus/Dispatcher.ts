@@ -37,15 +37,19 @@ import type { DeferredCallbackRegistryContract } from '@/Concurrency/Contracts/D
 import type { Application } from '@/Foundation/Application';
 import type { QueueManager } from '@/Queue/QueueManager';
 import { DeferredCallback } from '@/Concurrency/DeferredCallback';
-import { PendingBatch } from '@/Queue/Batching/PendingBatch';
 import { Job } from '@/Queue/Job';
 import { PendingChain } from '@/Queue/PendingChain';
+import type { Batch } from './Batch';
+import type { BatchRepository } from './BatchRepository';
 import type { BusMiddlewarePipe } from './Contracts/BusMiddleware';
 import type { DispatcherContract } from './Contracts/Dispatcher';
 import type { QueueingDispatcherContract } from './Contracts/QueueingDispatcher';
 import type { CommandHandlerPairs, HandlerTarget } from './Mapper';
+import { BatchCallbackRegistry } from './BatchCallbackRegistry';
+import { resolveBatchRepository } from './BatchRepositoryResolver';
 import { isQueueable } from './Contracts/Queueable';
 import { Mapper } from './Mapper';
+import { PendingBatch } from './PendingBatch';
 import { Pipeline } from './Pipeline';
 
 /**
@@ -325,6 +329,35 @@ export class Dispatcher implements DispatcherContract, QueueingDispatcherContrac
    */
   batch(jobs: Job[]): PendingBatch {
     return new PendingBatch(this.container, jobs);
+  }
+
+  /**
+   * Look up a dispatched batch by id, reading persisted state. Works from any
+   * application instance that resolves the same `queue.batching` storage.
+   * Laravel: Bus::findBatch() via the BatchRepository binding.
+   */
+  async findBatch(batchId: string): Promise<Batch | null> {
+    return this.batchRepository().find(batchId);
+  }
+
+  /**
+   * The persistent batch repository behind batches on this application
+   * Laravel: the container's BatchRepository binding
+   */
+  batchRepository(): BatchRepository {
+    return resolveBatchRepository(this.container);
+  }
+
+  /**
+   * Register a named batch callback so `PendingBatch.then('name')` (and the
+   * other callback slots) can be resolved - in this and every process that
+   * registers the same name. Closures passed straight to PendingBatch stay
+   * process-local; nothing executable is ever stored with a batch.
+   * Laravel: serialized closures, adapted to safe name-based registration.
+   */
+  registerBatchCallback(name: string, callback: (batch: Batch, error?: Error) => any): this {
+    BatchCallbackRegistry.resolve(this.container).register(name, callback);
+    return this;
   }
 
   /**
