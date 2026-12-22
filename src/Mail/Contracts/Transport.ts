@@ -3,9 +3,9 @@
  *
  * The single seam between the mail layer and the outside world (OCP): a
  * Mailer hands every fully rendered MailMessage to a Transport, and new
- * delivery mechanisms - SMTP, log, array, failover, an S3-polling queue,
- * anything - plug in behind this interface without touching Mailable,
- * Mailer or the manager.
+ * delivery mechanisms - SMTP, sendmail, SES, Postmark, Resend, log,
+ * array, failover, round-robin, anything - plug in behind this interface
+ * without touching Mailable, Mailer or the manager.
  *
  * Mirrors Symfony\Component\Mailer\Transport\TransportInterface (simplified
  * to the delivery verb Laravel's transport managers actually use).

@@ -14,6 +14,7 @@ import { MAIL_DEFAULTS, MailManager } from '@/Mail/MailManager';
 import { MailServiceProvider } from '@/Mail/MailServiceProvider';
 import { ArrayTransport } from '@/Mail/Transports/ArrayTransport';
 import { LogTransport } from '@/Mail/Transports/LogTransport';
+import { ResendTransport } from '@/Mail/Transports/ResendTransport';
 import { SmtpTransport } from '@/Mail/Transports/SmtpTransport';
 import { mail } from '@/Support/helpers';
 import type { MailTestApp } from './support';
@@ -86,7 +87,9 @@ describe('MailManager', () => {
     });
 
     expect(() => manager.mailer()).toThrow(/transport \[pigeon\] not registered/);
-    expect(() => manager.mailer()).toThrow(/Available transports: log, array, smtp, failover/);
+    expect(() => manager.mailer()).toThrow(
+      /Available transports: log, array, smtp, sendmail, ses, postmark, resend, failover, roundrobin/
+    );
   });
 
   it('honours setDefaultMailer, getMailers and disconnect', async () => {
@@ -108,6 +111,98 @@ describe('MailManager', () => {
 
     // A fresh mailer - fresh transport - so the first send is gone.
     expect(test.sentThrough()).toHaveLength(1);
+  });
+
+  it('purge forgets one mailer, forgetMailers the whole cache', async () => {
+    const arrayMailer = test.manager.mailer('array');
+    const logMailer = test.manager.mailer('log');
+
+    expect(test.manager.mailer('array')).toBe(arrayMailer);
+
+    test.manager.purge('array');
+
+    expect(test.manager.mailer('array')).not.toBe(arrayMailer);
+    expect(test.manager.mailer('log')).toBe(logMailer);
+
+    test.manager.forgetMailers();
+
+    expect(test.manager.mailer('log')).not.toBe(logMailer);
+    expect(test.manager.mailer('array')).not.toBe(arrayMailer);
+  });
+
+  it('applies per-mailer from, replyTo and to envelope configuration', async () => {
+    const manager = new MailManager({
+      default: 'branded',
+      from: { address: 'global@test.dev', name: 'Global' },
+      mailers: {
+        plain: { transport: 'array' },
+        branded: {
+          transport: 'array',
+          from: { address: 'brand@test.dev', name: 'Brand' },
+          replyTo: { address: 'help@test.dev', name: 'Help' },
+        },
+        redirect: { transport: 'array', to: { address: 'devnull@test.dev' } },
+      },
+    });
+
+    await manager.mailer('branded').send(new TinyMail(), 'ada@example.com');
+
+    const [branded] = (manager.transport('branded') as ArrayTransport).messages;
+
+    expect(branded.from).toEqual([{ address: 'brand@test.dev', name: 'Brand' }]);
+    expect(branded.replyTo).toEqual([{ address: 'help@test.dev', name: 'Help' }]);
+
+    // The sibling mailer keeps the global sender.
+    await manager.mailer('plain').send(new TinyMail(), 'ada@example.com');
+
+    expect((manager.transport('plain') as ArrayTransport).messages[0].from).toEqual([
+      { address: 'global@test.dev', name: 'Global' },
+    ]);
+
+    // A mailer-level `to` behaves like Laravel's global redirect.
+    await manager.mailer('redirect').to('ada@example.com').cc('grace@example.com').send(new TinyMail());
+
+    const [redirected] = (manager.transport('redirect') as ArrayTransport).messages;
+
+    expect(redirected.to).toEqual([{ address: 'devnull@test.dev' }]);
+    expect(redirected.cc).toEqual([]);
+    expect(redirected.headers['X-Original-To']).toBe('ada@example.com');
+  });
+
+  it('honours the global mail.to redirect', async () => {
+    const manager = new MailManager({ to: { address: 'trap@test.dev' }, mailers: { x: { transport: 'array' } } });
+
+    await manager.mailer('x').to('ada@example.com').cc('grace@example.com').send(new TinyMail());
+
+    const [message] = (manager.transport('x') as ArrayTransport).messages;
+
+    expect(message.to).toEqual([{ address: 'trap@test.dev' }]);
+    expect(message.cc).toEqual([]);
+  });
+
+  it('credential-requiring transports fail at resolution, never at boot', () => {
+    // Building the manager is always safe, whatever the mailer table says.
+    const manager = new MailManager({ default: 'postmark' });
+
+    expect(() => manager).not.toThrow();
+
+    // Resolution is where configuration problems surface, with names.
+    expect(() => manager.mailer()).toThrow(/postmark mail transport requires the 'token'/u);
+
+    manager.setDefaultMailer('ses');
+    expect(() => manager.mailer()).toThrow(/ses mail transport requires key, secret and region/u);
+
+    manager.setDefaultMailer('resend');
+    expect(() => manager.mailer()).toThrow(/resend mail transport requires the 'key'/u);
+
+    // And they resolve fine once configured, without any network at all.
+    const http = {
+      withHeaders: () => ({ post: async () => ({ status: () => 200, successful: () => true, body: () => '{}' }) }),
+    };
+
+    manager.config.mailers.resend = { transport: 'resend', key: 're', http };
+    manager.purge('resend');
+    expect(manager.mailer('resend').getTransport()).toBeInstanceOf(ResendTransport);
   });
 
   it('delegates the mailer surface to the default mailer', async () => {

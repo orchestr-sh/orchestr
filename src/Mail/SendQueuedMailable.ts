@@ -9,9 +9,15 @@
  * class behaviour, which is why queued delivery is scoped to
  * in-process execution for now. The reference fields are underscore-
  * prefixed so `Job.toJSON()` skips them instead of corrupting payloads.
+ *
+ * When the job fails, `failed()` gives the mailable its Laravel hook and
+ * reports a MessageFailed event through the mailer - unless the mailer
+ * already reported that exact failure (delivery threw), which keeps
+ * failures counted once on every path.
  */
 
 import type { Mailer, RecipientsInput } from '@/Mail/Mailer';
+import { MessageFailed } from '@/Mail/Events/MessageFailed';
 import { Job } from '@/Queue/Job';
 
 export class SendQueuedMailable extends Job {
@@ -44,5 +50,19 @@ export class SendQueuedMailable extends Job {
 
   async handle(): Promise<void> {
     await this._mailer.send(this._mailable, this._recipients);
+  }
+
+  /**
+   * Job failure reporting: the mailable's own `failed()` hook (Laravel's
+   * SendQueuedMailable::failed) plus one MessageFailed event per failure.
+   */
+  async failed(error: Error): Promise<void> {
+    if (this._mailable && typeof this._mailable.failed === 'function') {
+      await this._mailable.failed(error);
+    }
+
+    if (!MessageFailed.wasReported(error)) {
+      await this._mailer.fail(this._mailable, this._recipients, error);
+    }
   }
 }

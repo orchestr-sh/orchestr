@@ -112,6 +112,8 @@ export abstract class Mailable {
   protected _markdown?: string;
   protected _contentData: Record<string, any> = {};
 
+  protected _locale?: string;
+
   protected _attachments: AttachmentDefinition[] = [];
 
   /**
@@ -254,6 +256,24 @@ export abstract class Mailable {
     }
 
     this._headers[name] = String(value);
+
+    return this;
+  }
+
+  /**
+   * Get or set the locale the mailable renders in. The mailer swaps the
+   * translator to it around rendering, so `@lang` lookups inside the
+   * views resolve in this locale (Laravel's Mailable::$locale).
+   * Laravel: Mailable::locale()
+   */
+  locale(): string | undefined;
+  locale(locale: string): this;
+  locale(locale?: string): string | undefined | this {
+    if (locale === undefined) {
+      return this._locale;
+    }
+
+    this._locale = locale;
 
     return this;
   }
