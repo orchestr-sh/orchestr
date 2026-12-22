@@ -1,7 +1,9 @@
 import type { Container } from '@/Container/Container';
 import type { ShouldQueue } from '@/Listeners/Contracts/ShouldQueue';
+import type { Job } from '@/Queue/Job';
 import type { QueueManager } from '@/Queue/QueueManager';
 import { isShouldQueue } from '@/Listeners/Contracts/ShouldQueue';
+import { QueueAttributes } from '@/Queue/Decorators/QueueAttributes';
 import type { DispatcherContract } from './Contracts/Dispatcher';
 import type { Event } from './Event';
 import type { EventListener, EventNameOrClass, EventSubscriber, ListenerInterface, RegisteredListener } from './types';
@@ -551,6 +553,12 @@ export class Dispatcher implements DispatcherContract {
     registerListener(handler, listener);
 
     const job = CallQueuedListener.fromEvent(handler, event, payload);
+
+    // Listener class decorators (@Tries, @Queue, ...) materialize onto the
+    // listener first, so the copy below carries them onto the wrapper job and
+    // explicit per-listener values still win.
+    QueueAttributes.applyDefaults(instance as unknown as Job);
+
     job.connection = instance.viaConnection?.() ?? instance.connection ?? (event as Event)?.connection;
     job.queue = instance.viaQueue?.() ?? instance.queue ?? (event as Event)?.queue;
     job.tries = instance.tries ?? job.tries;

@@ -12,7 +12,7 @@ import type { QueueDriver, TransactionAwareConnection } from './Contracts/QueueD
 import type { Job } from './Job';
 import type { Worker } from './Workers/Worker';
 import type { WorkerOptions } from './Workers/WorkerOptions';
-import { isShouldBeUnique } from './Contracts/ShouldBeUnique';
+import { QueueAttributes } from './Decorators/QueueAttributes';
 import { QueueRoutes, type JobRouteTarget, type QueueRouteOptions } from './QueueRoutes';
 import { UniqueLock, type UniqueLockToken } from './UniqueLock';
 
@@ -273,6 +273,12 @@ export class QueueManager {
     explicitQueue: string | undefined,
     call: (driver: QueueDriver, queue: string | undefined) => Promise<string>
   ): Promise<string> {
+    // Decorator defaults become instance configuration before routing resolves,
+    // so @Connection/@Queue/@Delay behave exactly like explicit properties -
+    // while anything the caller already set (including pending-dispatch fluent
+    // calls) keeps precedence.
+    QueueAttributes.applyDefaults(job);
+
     const classRoute = QueueRoutes.resolve(job);
     const connectionName = job.connection || classRoute?.connection || this.config.default;
     const queue = explicitQueue ?? job.queue ?? classRoute?.queue;
@@ -320,7 +326,7 @@ export class QueueManager {
    * or null when the job is not unique.
    */
   protected async acquireUniqueLock(job: Job): Promise<UniqueLockToken | 'locked' | null> {
-    if (!isShouldBeUnique(job)) {
+    if (!QueueAttributes.isUnique(job)) {
       return null;
     }
 

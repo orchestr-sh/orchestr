@@ -4144,6 +4144,106 @@ test teardown so registrations never leak between tests. The same registry is
 honoured under `Queue.fake()`, so faked assertions see routed
 connections/queues exactly like real drivers.
 
+### Job Decorators
+
+Retry and routing behavior can be colocated with the job class itself using
+decorators - the TypeScript equivalents of Laravel 13's
+`Illuminate\Queue\Attributes/*` classes:
+
+```typescript
+import {
+  Backoff,
+  Delay,
+  DeleteWhenMissingModels,
+  FailOnTimeout,
+  Job,
+  MaxExceptions,
+  Queue,
+  QueueConnection, // the @Connection decorator, aliased at the root (Database owns `Connection`)
+  RetryFor,
+  Timeout,
+  Tries,
+  UniqueFor,
+  WithoutRelations,
+} from '@orchestr-sh/orchestr';
+
+@QueueConnection('redis')
+@Queue('imports')
+@Tries(3)
+@Backoff([10, 30, 60])
+@Timeout(300)
+@RetryFor(3600)
+@FailOnTimeout()
+@MaxExceptions(2)
+@UniqueFor(3600)
+@DeleteWhenMissingModels()
+@WithoutRelations()
+class ImportJob extends Job {
+  async handle(): Promise<void> {}
+}
+
+await ImportJob.dispatch(file); // no per-call configuration needed
+```
+
+| Decorator | Effect |
+| --- | --- |
+| `@Connection('redis')` | Default connection, like an instance `connection` property |
+| `@Queue('imports')` | Default queue, like an instance `queue` property |
+| `@Delay(60)` | Job waits before becoming available (seconds or a `Date`) |
+| `@Tries(3)` | Attempt cap written to the payload as `maxTries` |
+| `@Backoff(30)` / `@Backoff([10, 30, 60])` | Fixed or per-attempt retry delay; the last array entry repeats |
+| `@Timeout(300)` | Per-run deadline; the worker aborts the job's signal past it |
+| `@RetryFor(3600)` | Relative retry window, resolved to an absolute `retryUntil` at dispatch |
+| `@FailOnTimeout()` / `@FailOnTimeout(false)` | Timeout is terminal vs. released for another attempt |
+| `@MaxExceptions(2)` | Fail after N exception attempts (self-releases don't count) |
+| `@UniqueFor(3600)` | Unique-lock TTL; makes the job unique even without `ShouldBeUnique` |
+| `@DeleteWhenMissingModels()` | Models serialize as missing-aware references; the worker deletes jobs whose model was missing |
+| `@WithoutRelations()` | Models serialize through their own serializer with loaded relations omitted |
+
+One reader - `QueueAttributes` - resolves all of this; no other part of the
+queue inspects decorator metadata. **Precedence** is per attribute:
+
+```
+explicit instance property / pending-dispatch fluent setting
+  > decorator (inheritance chain, most specific class first)
+    > Queue.route(...) class rule (routing only)
+      > framework default
+```
+
+Decorators inherit down the class chain and a subclass can restate any single
+one to override it (`class Child extends Parent` sees `@Tries` from `Parent`;
+`@Tries(9)` on the child wins while the rest still inherits).
+
+**Differences from PHP attributes:**
+
+- `Job` initializes `tries = 1`, `timeout = 60`, and `failOnTimeout = false`
+  as field defaults, so a value equal to that default cannot be distinguished
+  from "never set" - the decorator wins over it. Assigning the default on an
+  instance cannot override a decorator (in PHP an unassigned property simply
+  does not shadow the attribute). Pending-dispatch fluent settings are always
+  explicit: `.tries(1)` overrides `@Tries(3)`.
+- `@Delay` and `@RetryFor` are Orchestr spellings of the `$delay` property and
+  of a relative retry window (Laravel exposes `retryUntil`/`#[RetryUntil]`
+  absolutes), because class metadata is written at definition time, not at
+  dispatch.
+- `@FailOnTimeout(false)` is the only way to opt out of failing on timeout:
+  without a decorator the worker keeps its historic behavior of treating a
+  timeout as terminal (Laravel defaults to retrying until tries run out).
+- `@UniqueFor` without the `ShouldBeUnique` interface locks by job class name
+  (Laravel's default unique id), since TypeScript interfaces are erased.
+- Models serialize inline in this port (no restore-time re-hydration by key),
+  so `@DeleteWhenMissingModels` marks a model missing when it had no primary
+  key or `exists === false` at dispatch; the worker then deletes the job
+  instead of running it, and the `{ _type: 'Model' }` reference is stripped
+  again when the job is restored. With the decorator absent, such a reference
+  fails the job with `MissingModelException`.
+- Decorator metadata never reaches the payload: jobs serialize plain JSON -
+  resolved values land in the same fields explicit properties would set, and
+  nothing (functions, reflect keys) leaks into stored data.
+
+`Queue.fake()` honours decorators too, so assertions like
+`assertPushedOn('imports', ImportJob)` work without any driver.
+
 ### Command Bus
 
 `Bus` is a first-class command dispatcher (bound as the `bus` service via

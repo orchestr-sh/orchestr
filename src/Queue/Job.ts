@@ -35,6 +35,7 @@ import { randomUUID } from 'crypto';
 import type { QueueableJob } from './Contracts/QueueableJob';
 import type { JobPayloadData } from './JobPayload';
 import type { JobMiddleware } from './Middleware/JobMiddleware';
+import { QueueAttributes } from './Decorators/QueueAttributes';
 
 export abstract class Job implements QueueableJob {
   /**
@@ -340,6 +341,13 @@ export abstract class Job implements QueueableJob {
       return { _type: 'Date', value: value.toISOString() };
     }
 
+    // Model serialization: @WithoutRelations / @DeleteWhenMissingModels route
+    // model values through the queue attributes reader; untouched jobs keep the
+    // plain toJSON path.
+    if (QueueAttributes.serializesModels(this) && QueueAttributes.isModelLike(value)) {
+      return QueueAttributes.serializeModel(this, value);
+    }
+
     if (typeof value === 'object' && typeof value.toJSON === 'function') {
       return value.toJSON();
     }
@@ -385,6 +393,11 @@ export abstract class Job implements QueueableJob {
       switch (value._type) {
         case 'Date':
           return new Date(value.value);
+        case 'Model':
+          // Missing-aware model reference from @DeleteWhenMissingModels: the
+          // worker inspects the raw payload before restoring, so a restored job
+          // just receives the serialized attributes.
+          return QueueAttributes.deserializeModel(value);
         default:
           return value;
       }

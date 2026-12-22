@@ -56,6 +56,7 @@ export class PendingDispatch implements PromiseLike<string> {
    */
   tries(tries: number): this {
     this.job.tries = tries;
+    this.markExplicit('tries');
     return this;
   }
 
@@ -64,6 +65,7 @@ export class PendingDispatch implements PromiseLike<string> {
    */
   timeout(timeout: number): this {
     this.job.timeout = timeout;
+    this.markExplicit('timeout');
     return this;
   }
 
@@ -94,13 +96,23 @@ export class PendingDispatch implements PromiseLike<string> {
   }
 
   /**
+   * Record that a fluent setter assigned a property whose plain value cannot
+   * be distinguished from the Job base class field default (tries/timeout).
+   * Underscore-prefixed, so `toJSON` never serializes it; the resolved value
+   * is materialized onto the instance at dispatch anyway.
+   */
+  protected markExplicit(name: 'tries' | 'timeout'): void {
+    const job = this.job as any;
+
+    job._explicitQueueSettings = { ...(job._explicitQueueSettings ?? {}), [name]: true };
+  }
+
+  /**
    * Dispatch the job to the queue
    */
   async dispatch(): Promise<string> {
     return this.manager.dispatch(this.job);
-  }
-
-  /**
+  } /**
    * PromiseLike implementation - allows `await ProcessPodcast.dispatch(id)`
    */
   then<TResult1 = string, TResult2 = never>(

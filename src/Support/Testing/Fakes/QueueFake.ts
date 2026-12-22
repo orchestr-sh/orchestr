@@ -26,6 +26,7 @@
 import type { QueueDriver, QueueDriverJob } from '@/Queue/Contracts/QueueDriver';
 import type { Job } from '@/Queue/Job';
 import type { FakeMatcher } from '@/Support/Testing/Fakes/matchers';
+import { QueueAttributes } from '@/Queue/Decorators/QueueAttributes';
 import { QueueRoutes, type JobRouteTarget, type QueueRouteOptions } from '@/Queue/QueueRoutes';
 import { describeMatcher, matchesRecord } from '@/Support/Testing/Fakes/matchers';
 
@@ -174,6 +175,10 @@ export class QueueFake implements QueueDriver {
   // ==================== QueueDriver surface ====================
 
   async push(job: Job, queue?: string): Promise<string> {
+    // Decorator defaults behave like explicit instance configuration, so faked
+    // assertions record routed connection/queue/delay exactly like real drivers.
+    QueueAttributes.applyDefaults(job);
+
     // Class routes resolve through the shared registry, so faked dispatches
     // honour Queue.route(...) rules the same way the real manager does.
     const route = QueueRoutes.resolve(job);

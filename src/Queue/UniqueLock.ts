@@ -13,7 +13,7 @@
 import type { CacheManager } from '@/Cache/CacheManager';
 import type { Container } from '@/Container/Container';
 import type { Job } from './Job';
-import { isShouldBeUnique } from './Contracts/ShouldBeUnique';
+import { QueueAttributes } from './Decorators/QueueAttributes';
 
 /**
  * Handle returned once a unique lock has been acquired. It is stored on
@@ -48,13 +48,13 @@ export class UniqueLock {
    * @throws Error when a unique job is dispatched without the cache subsystem
    */
   async acquire(job: Job): Promise<UniqueLockToken | 'not-unique' | 'locked'> {
-    if (!isShouldBeUnique(job)) {
+    if (!QueueAttributes.isUnique(job)) {
       return 'not-unique';
     }
 
     const repository = this.repository();
-    const key = UniqueLock.keyFor(job.constructor.name, job.uniqueId());
-    const lock = repository.lock(key, job.uniqueFor ?? 0);
+    const key = UniqueLock.keyFor(job.constructor.name, QueueAttributes.uniqueId(job));
+    const lock = repository.lock(key, QueueAttributes.uniqueFor(job));
 
     const acquired = await lock.get();
 
@@ -87,13 +87,13 @@ export class UniqueLock {
    * Determine whether a job holds the unique lock right now
    */
   async locked(job: Job): Promise<boolean> {
-    if (!isShouldBeUnique(job)) {
+    if (!QueueAttributes.isUnique(job)) {
       return false;
     }
 
     try {
       const repository = this.repository();
-      const key = UniqueLock.keyFor(job.constructor.name, job.uniqueId());
+      const key = UniqueLock.keyFor(job.constructor.name, QueueAttributes.uniqueId(job));
       return (await repository.get(key)) !== null;
     } catch {
       return false;
