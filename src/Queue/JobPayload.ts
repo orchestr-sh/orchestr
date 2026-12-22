@@ -31,6 +31,13 @@ export interface JobPayloadData {
   /** True for ShouldBeUniqueUntilProcessing jobs: the lock is released as soon as the job is popped */
   uniqueUntilProcessing: boolean;
   /**
+   * Identifier of the persistent batch this job belongs to, stamped by
+   * PendingBatch/Batch.add at dispatch. Workers read it to update the batch
+   * record as jobs succeed or fail permanently.
+   * Laravel: the batchId carried inside the serialized command data
+   */
+  batchId: string | null;
+  /**
    * Snapshot of the dispatching request's log context, added by the
    * ContextServiceProvider's payload modifier while a queued job is created.
    * Laravel: the 'illuminate:log:context' key Queue::createPayloadUsing appends
@@ -92,6 +99,7 @@ export class JobPayload {
       lockKey: (job as any)._lockKey ?? null,
       lockOwner: (job as any)._lockOwner ?? null,
       uniqueUntilProcessing: isShouldBeUniqueUntilProcessing(job),
+      batchId: (job as any)._batchId ?? (job as any).batchId ?? null,
     };
 
     for (const modifier of JobPayload.modifiers) {

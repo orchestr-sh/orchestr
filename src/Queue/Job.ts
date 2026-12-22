@@ -141,6 +141,13 @@ export abstract class Job implements QueueableJob {
   protected _failed: boolean = false;
 
   /**
+   * Internal: the error a job passed to `fail()`, so the worker can report
+   * the batch failure with its real cause. Underscore-prefixed, so it is
+   * never serialized.
+   */
+  protected _failError?: Error;
+
+  /**
    * Internal: the cancellation signal installed by the worker while the
    * job is executing. Underscore-prefixed, so it is never serialized.
    */
@@ -218,6 +225,7 @@ export abstract class Job implements QueueableJob {
    */
   fail(error?: Error): void {
     this._failed = true;
+    this._failError = error;
     if (error && this.failed) {
       this.failed(error);
     }
@@ -249,6 +257,15 @@ export abstract class Job implements QueueableJob {
    */
   hasFailed(): boolean {
     return this._failed;
+  }
+
+  /**
+   * The error passed to `fail()`, or a generic one when the job failed
+   * without a cause. Batch accounting uses it so the failure recorded for
+   * the batch carries something reportable.
+   */
+  failureError(): Error {
+    return this._failError ?? new Error(`Job [${this.displayName()}] failed.`);
   }
 
   /**

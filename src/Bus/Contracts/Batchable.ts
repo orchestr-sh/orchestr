@@ -20,8 +20,8 @@
  */
 
 /**
- * Minimal batch handle: the in-memory `Batch` from the Queue subsystem
- * satisfies it, and ticket 057's persistent batches will too.
+ * Minimal batch handle. The persistent `Batch` from this subsystem (and the
+ * fake's in-memory batches) satisfy it.
  */
 export interface BatchReference {
   readonly id: string;

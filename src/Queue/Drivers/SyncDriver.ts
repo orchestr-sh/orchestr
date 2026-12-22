@@ -18,9 +18,10 @@ import type { QueueDriver, QueueDriverJob } from '@/Queue/Contracts/QueueDriver'
 import type { Job } from '@/Queue/Job';
 import type { QueueConnectionConfig } from '@/Queue/QueueManager';
 import { Event } from '@/Events/Event';
+import { recordBatchJobOutcome } from '@/Queue/Concerns/RecordsBatchedJobs';
 import { JobProcessed } from '@/Queue/Events/JobProcessed';
 import { JobProcessing } from '@/Queue/Events/JobProcessing';
-import { JobPayload } from '@/Queue/JobPayload';
+import { JobPayload, type JobPayloadData } from '@/Queue/JobPayload';
 
 export class SyncDriver implements QueueDriver {
   protected connectionName: string = 'sync';
@@ -52,9 +53,16 @@ export class SyncDriver implements QueueDriver {
         if (job.failed) {
           await job.failed(error as Error);
         }
+
+        // Sync execution is its own terminal path: the job will never be
+        // retried here, so the batch records the permanent failure before
+        // the error surfaces to the caller (Laravel's CallQueuedHandler does
+        // the same for jobs the SyncQueue runs).
+        await this.recordBatchOutcome(payload, job, error as Error);
         throw error;
       }
 
+      await this.recordBatchOutcome(payload, job);
       await this.fireEvent(new JobProcessed(this.connectionName, job));
 
       return job.uuid;
@@ -113,6 +121,25 @@ export class SyncDriver implements QueueDriver {
    */
   executesInline(): boolean {
     return true;
+  }
+
+  /**
+   * Apply the job's terminal outcome to its batch, when it belongs to one.
+   * Mirrors the worker: only the final outcome is recorded, and a job that
+   * called fail() counts as a failure even though handle() returned.
+   */
+  protected async recordBatchOutcome(payload: JobPayloadData, job: Job, error?: Error): Promise<void> {
+    if (error !== undefined) {
+      await recordBatchJobOutcome(this.app, payload, job, { type: 'failure', error });
+      return;
+    }
+
+    if (job.hasFailed()) {
+      await recordBatchJobOutcome(this.app, payload, job, { type: 'failure', error: job.failureError() });
+      return;
+    }
+
+    await recordBatchJobOutcome(this.app, payload, job, { type: 'success' });
   }
 
   /**

@@ -37,16 +37,17 @@
  * Mirrors Illuminate\Support\Testing\Fakes\BusFake (Laravel 13.48).
  */
 
+import type { Batch } from '@/Bus/Batch';
 import type { BusMiddlewarePipe } from '@/Bus/Contracts/BusMiddleware';
 import type { CommandHandlerPairs, HandlerTarget } from '@/Bus/Mapper';
+import type { PendingBatch } from '@/Bus/PendingBatch';
 import type { Application } from '@/Foundation/Application';
-import type { Batch } from '@/Queue/Batching/Batch';
-import type { PendingBatch } from '@/Queue/Batching/PendingBatch';
 import type { Job } from '@/Queue/Job';
 import type { PendingChain } from '@/Queue/PendingChain';
 import type { QueueManager } from '@/Queue/QueueManager';
+import { BatchFactory } from '@/Bus/BatchFactory';
 import { isQueueable } from '@/Bus/Contracts/Queueable';
-import { Batch as BatchClass } from '@/Queue/Batching/Batch';
+import { InMemoryBatchRepository } from '@/Bus/InMemoryBatchRepository';
 import { Facade } from '@/Support/Facade';
 import type { FakeMatcher } from './matchers';
 import { describeMatcher, matchesRecord } from './matchers';
@@ -148,6 +149,12 @@ export class BusFake implements FakedDispatcher {
    * Laravel: BusFake::$batchRepository (BatchRepositoryFake)
    */
   protected storedBatches: Map<string, Batch> = new Map();
+
+  /**
+   * The fake batch storage: full Batch objects over an in-memory repository,
+   * built without touching `queue.batching`.
+   */
+  protected batchRepository?: InMemoryBatchRepository;
 
   /**
    * Commands that should be faked (empty = fake everything)
@@ -358,25 +365,22 @@ export class BusFake implements FakedDispatcher {
   }
 
   /**
-   * Record a pending batch from PendingBatchFake: builds an in-memory Batch
-   * (fake repository store, no database row), stamps its id onto the jobs and
-   * returns it.
+   * Record a pending batch from PendingBatchFake: stores a Batch through the
+   * fake's in-memory repository (no database row), stamps its id onto the
+   * jobs and returns it.
    * Laravel: BusFake::recordPendingBatch()
    */
   recordPendingBatch(pending: PendingBatchFake): Batch {
     this.batches.push(pending);
 
-    // The fake batch never runs callbacks through a manager: the reference the
-    // Batch constructor keeps is unused by the fake surface.
-    const batch = new BatchClass(
-      null as unknown as QueueManager,
-      pending.recordedName(),
-      pending.recordedJobs().length,
-      pending.recordedOptions()
-    );
+    // The repository factory keeps the fake's container (which may be absent)
+    // so any Batch surface that consults the application behaves consistently.
+    const repository = (this.batchRepository ??= new InMemoryBatchRepository(new BatchFactory(this.container ?? null)));
+    const batch = repository.storeSync(pending, pending.recordedJobs().length);
 
     for (const job of pending.recordedJobs()) {
       (job as any)._batchId = batch.id;
+      (job as any).batchId = batch.id;
     }
 
     this.storedBatches.set(batch.id, batch);
@@ -524,6 +528,7 @@ export class BusFake implements FakedDispatcher {
     this.commandsAfterCommit = [];
     this.batches = [];
     this.storedBatches.clear();
+    this.batchRepository = undefined;
   }
 
   // ==================== Assertions ====================

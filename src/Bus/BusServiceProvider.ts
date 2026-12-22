@@ -8,14 +8,16 @@
  *   dispatch, so `Queue.fake()` swaps are observed) and defers
  *   after-response work to the `concurrency.deferred` registry when the
  *   Concurrency component is registered.
+ * - `bus.batch.repository` - the persistent {@link BatchRepository} the bus
+ *   and the queue workers share for batch state, built from the `queue.batching`
+ *   connection/table (Laravel: the BatchRepository binding registered by
+ *   Illuminate\Bus\BusServiceProvider).
+ * - `bus.batch.callbacks` - the {@link BatchCallbackRegistry} holding named
+ *   (multi-process) and process-local batch callbacks.
  *
  * The dispatcher is also aliased to its `Dispatcher` class so container
  * consumers can depend on the concrete type, mirroring Laravel's
  * `Dispatcher::class` => contract alias chain.
- *
- * Laravel: Illuminate\Bus\BusServiceProvider. Persistent batch repositories
- * (BatchRepository) arrive with ticket 057; the test double lives in
- * `Bus.fake()` (Support/Testing/Fakes/BusFake).
  *
  * @example
  * ```typescript
@@ -27,6 +29,8 @@
  */
 
 import { ServiceProvider } from '@/Foundation/ServiceProvider';
+import { BATCH_CALLBACK_REGISTRY, BatchCallbackRegistry } from './BatchCallbackRegistry';
+import { BATCH_REPOSITORY, makeBatchRepository } from './BatchRepositoryResolver';
 import { Dispatcher } from './Dispatcher';
 
 export class BusServiceProvider extends ServiceProvider {
@@ -40,12 +44,15 @@ export class BusServiceProvider extends ServiceProvider {
     // in orchestr, string bindings play the contract role, so the class is
     // the alias pointing back at the 'bus' binding.
     this.app.alias('bus', Dispatcher);
+
+    this.app.singleton(BATCH_REPOSITORY, () => makeBatchRepository(this.app));
+    this.app.singleton(BATCH_CALLBACK_REGISTRY, () => new BatchCallbackRegistry());
   }
 
   /**
    * The services provided by this provider
    */
   provides(): string[] {
-    return ['bus'];
+    return ['bus', BATCH_REPOSITORY, BATCH_CALLBACK_REGISTRY];
   }
 }
