@@ -13,6 +13,7 @@ import type { Job } from './Job';
 import type { Worker } from './Workers/Worker';
 import type { WorkerOptions } from './Workers/WorkerOptions';
 import { isShouldBeUnique } from './Contracts/ShouldBeUnique';
+import { QueueRoutes, type JobRouteTarget, type QueueRouteOptions } from './QueueRoutes';
 import { UniqueLock, type UniqueLockToken } from './UniqueLock';
 
 /**
@@ -139,15 +140,62 @@ export class QueueManager {
   }
 
   /**
+   * Register a class-based queue route (Laravel 13's Queue::route).
+   *
+   * Jobs of the given class dispatch to the configured connection/queue by
+   * default; per-instance values (onQueue/onConnection, pushOn, an explicit
+   * queue argument) still override the rule, and the rule wins over the
+   * connection defaults. Accepts the options object form and Laravel's
+   * positional form: `route(Job, queue, connection)`.
+   *
+   * @param target - Job class constructor, class name, or an array of either
+   * @param options - `{ connection?, queue? }`, or the queue name positionally
+   * @param connection - Connection name for the positional form
+   */
+  route(
+    target: JobRouteTarget | JobRouteTarget[],
+    options: QueueRouteOptions | string = {},
+    connection?: string
+  ): void {
+    QueueRoutes.route(target, options, connection);
+  }
+
+  /**
+   * Resolve the route currently registered for a job instance, walking its
+   * real class inheritance chain (most specific registration wins). Returns a
+   * copy: mutating it never changes the registered rule.
+   */
+  resolveRoute(job: Job): QueueRouteOptions | null {
+    return QueueRoutes.resolve(job);
+  }
+
+  /**
+   * Remove the route registration(s) for the given class(es)/name(s)
+   */
+  forgetRoute(target: JobRouteTarget | JobRouteTarget[]): void {
+    QueueRoutes.forget(target);
+  }
+
+  /**
+   * Remove every registered route. Routes are process-wide (like Laravel's
+   * container-bound registry), so test suites flush them between cases to
+   * keep registrations from leaking across tests.
+   */
+  flushRoutes(): void {
+    QueueRoutes.flush();
+  }
+
+  /**
    * Dispatch a job to its configured connection and queue
    *
    * Before the job reaches the driver this honors:
    * - ShouldBeUnique cache-lock enforcement (duplicate dispatches are skipped)
    * - after_commit deferral via the transaction system
+   * - class routes registered through route()
    */
   async dispatch(job: Job): Promise<string> {
-    return this.route(job, (driver) =>
-      job.delay ? driver.later(job.delay, job, job.queue) : driver.push(job, job.queue)
+    return this.pushThroughRoute(job, undefined, (driver, queue) =>
+      job.delay ? driver.later(job.delay, job, queue) : driver.push(job, queue)
     );
   }
 
@@ -167,9 +215,13 @@ export class QueueManager {
 
   /**
    * Push a job onto a specific queue
+   *
+   * An explicit queue argument wins over the job's own queue and over any
+   * class route; with no argument, the job's queue - then its class route -
+   * decides where the driver stores it.
    */
   async push(job: Job, queue?: string): Promise<string> {
-    return this.route(job, (driver) => driver.push(job, queue));
+    return this.pushThroughRoute(job, queue, (driver, routedQueue) => driver.push(job, routedQueue));
   }
 
   /**
@@ -184,11 +236,14 @@ export class QueueManager {
    * Push a job after a delay
    */
   async later(delay: number | Date, job: Job, queue?: string): Promise<string> {
-    return this.route(job, (driver) => driver.later(delay, job, queue));
+    return this.pushThroughRoute(job, queue, (driver, routedQueue) => driver.later(delay, job, routedQueue));
   }
 
   /**
    * Push multiple jobs onto the queue
+   *
+   * Each job resolves its own class route unless an explicit queue is given,
+   * which then applies to every job in the batch.
    */
   async bulk(jobs: Job[], queue?: string): Promise<void> {
     for (const job of jobs) {
@@ -197,15 +252,36 @@ export class QueueManager {
   }
 
   /**
-   * Run a job through uniqueness enforcement, after-commit deferral, and
-   * the driver call. Shared by dispatch()/push()/later().
+   * Run a job through class-route resolution, uniqueness enforcement, and
+   * after-commit deferral, then the driver call. Shared by
+   * dispatch()/push()/later().
+   *
+   * The connection and queue are resolved here - at dispatch time - and the
+   * resolved values are captured for the driver call, so a delayed or
+   * after-commit dispatch keeps the route it was dispatched with even when
+   * registrations change before the push runs. The snapshot also rides into
+   * the serialized payload (`JobPayloadData.route`).
    *
    * @param job - The job being queued
-   * @param call - Performs the actual driver push once allowed
+   * @param explicitQueue - Queue argument from the caller (push()/later()); it
+   * wins over the job's own queue, which in turn wins over the class route
+   * @param call - Performs the actual driver push once allowed, with the
+   * queue this routing step resolved
    */
-  protected async route(job: Job, call: (driver: QueueDriver) => Promise<string>): Promise<string> {
-    const connectionName = job.connection || this.config.default;
+  protected async pushThroughRoute(
+    job: Job,
+    explicitQueue: string | undefined,
+    call: (driver: QueueDriver, queue: string | undefined) => Promise<string>
+  ): Promise<string> {
+    const classRoute = QueueRoutes.resolve(job);
+    const connectionName = job.connection || classRoute?.connection || this.config.default;
+    const queue = explicitQueue ?? job.queue ?? classRoute?.queue;
+
     const driver = this.connection(connectionName);
+
+    // Underscore-prefixed, so toJSON never embeds it in the job data; the
+    // payload factory snapshots it as the routing the job was dispatched with.
+    (job as any)._queueRoute = { connection: connectionName, queue: driver.getQueue(queue) };
 
     const token = await this.acquireUniqueLock(job);
 
@@ -216,7 +292,7 @@ export class QueueManager {
     }
 
     const dispatchNow = async (): Promise<string> => {
-      const id = await call(driver);
+      const id = await call(driver, queue);
 
       // Inline drivers (sync) execute the job during push; no worker pops
       // the job, so the unique lock is released as soon as the push completes.

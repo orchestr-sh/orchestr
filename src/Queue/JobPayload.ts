@@ -8,7 +8,15 @@
 import { randomUUID } from 'crypto';
 import type { SerializedLogContext } from '@/Log/Context/Contracts/ContextRepository';
 import type { Job } from './Job';
+import type { QueueRouteOptions } from './QueueRoutes';
 import { isShouldBeUniqueUntilProcessing } from './Contracts/ShouldBeUnique';
+
+/**
+ * Routing snapshot recorded with a payload: the connection the job was pushed
+ * on and the effective queue name that stores it. Structurally the same shape
+ * as a class route, widened to the concrete resolved values.
+ */
+export type JobRouteSnapshot = Required<QueueRouteOptions>;
 
 export interface JobPayloadData {
   uuid: string;
@@ -37,6 +45,13 @@ export interface JobPayloadData {
    * Laravel: the batchId carried inside the serialized command data
    */
   batchId: string | null;
+  /**
+   * Connection/queue the job was routed to at dispatch time - the class route
+   * or explicit value that decided where this payload was stored. Snapshot by
+   * the queue manager before the push (including delayed and after-commit
+   * dispatches), so already-queued jobs are unaffected by later route changes.
+   */
+  route: JobRouteSnapshot | null;
   /**
    * Snapshot of the dispatching request's log context, added by the
    * ContextServiceProvider's payload modifier while a queued job is created.
@@ -100,6 +115,7 @@ export class JobPayload {
       lockOwner: (job as any)._lockOwner ?? null,
       uniqueUntilProcessing: isShouldBeUniqueUntilProcessing(job),
       batchId: (job as any)._batchId ?? (job as any).batchId ?? null,
+      route: (job as any)._queueRoute ?? null,
     };
 
     for (const modifier of JobPayload.modifiers) {

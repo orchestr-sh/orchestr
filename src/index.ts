@@ -754,9 +754,12 @@ export { Job } from './Queue/Job';
 export type { JobClass } from './Queue/Job';
 export { QueueManager } from './Queue/QueueManager';
 export type { QueueConfig, QueueConnectionConfig, QueueFailedConfig, QueueBatchingConfig } from './Queue/QueueManager';
+export { QueueRoutes } from './Queue/QueueRoutes';
+export type { QueueRouteOptions, JobRouteTarget } from './Queue/QueueRoutes';
 export { PendingDispatch as QueuePendingDispatch } from './Queue/PendingDispatch';
 export { PendingChain } from './Queue/PendingChain';
 export { JobPayload } from './Queue/JobPayload';
+export type { JobPayloadData, JobRouteSnapshot } from './Queue/JobPayload';
 
 // Queue Contracts
 export type { QueueableJob } from './Queue/Contracts/QueueableJob';

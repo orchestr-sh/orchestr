@@ -4099,6 +4099,51 @@ await Bus.dispatch(new ProcessPodcast(podcastId));
 await Bus.dispatchSync(new ProcessPodcast(podcastId));
 ```
 
+### Routing Jobs by Class
+
+Instead of repeating `onConnection()`/`onQueue()` at every call site, register a
+default route for a job class once (Laravel 13's `Queue::route`):
+
+```typescript
+import { QueueFacade as Queue } from '@orchestr-sh/orchestr';
+
+Queue.route(ProcessPodcast, { connection: 'redis', queue: 'podcasts' });
+
+// Laravel-compatible positional form: route(class, queue, connection)
+Queue.route(EncodePodcast, 'encodes', 'redis');
+
+await ProcessPodcast.dispatch(podcastId); // → redis connection, "podcasts" queue
+```
+
+Routes apply uniformly to every dispatch that passes through the queue manager:
+`dispatch`, `push`, `later`, `bulk`, chains, batches, queued listeners, queued
+notifications, mailables, and broadcasts. Resolution walks the job's real class
+inheritance chain, so a subclass is routed by its base class's rule and the
+most specific registration wins (a route for `EncodePodcast` overrides one for
+its parent). Registered deserialization names (`registerJob()`) are a separate
+registry and never act as route targets.
+
+Precedence: explicit per-call values always beat class routes, and class routes
+beat connection defaults. `Queue.push(job, queue)` / `Queue.later(d, job,
+queue)` arguments and pending-dispatch settings (`onQueue`, `onConnection`,
+`pushOn`) override a rule without changing it, and the routing resolved at
+dispatch time is kept for delayed and after-commit dispatches - it is
+snapshotted into the job payload (`payload.route`) and unaffected by later
+route edits.
+
+```typescript
+Queue.route(ProcessPodcast, { connection: 'redis', queue: 'podcasts' });
+
+await ProcessPodcast.dispatch(1).onQueue('urgent'); // still on redis, queue "urgent"
+// ... and the next plain dispatch still goes to "podcasts"
+```
+
+Routes live in one central registry: `Queue.forgetRoute(ProcessPodcast)` drops
+a single rule and `Queue.flushRoutes()` clears all of them - call it in your
+test teardown so registrations never leak between tests. The same registry is
+honoured under `Queue.fake()`, so faked assertions see routed
+connections/queues exactly like real drivers.
+
 ### Command Bus
 
 `Bus` is a first-class command dispatcher (bound as the `bus` service via
