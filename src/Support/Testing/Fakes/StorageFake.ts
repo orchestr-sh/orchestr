@@ -21,11 +21,12 @@
  * ```
  */
 
-import type { FilesystemAdapter, WriteOptions } from '@/Filesystem/Contracts/FilesystemAdapter';
+import type { FilesystemAdapter, FileContents, WriteOptions } from '@/Filesystem/Contracts/FilesystemAdapter';
 import type { FilesystemConfig } from '@/Filesystem/FilesystemManager';
 import { FileNotFoundException } from '@/Filesystem/FileNotFoundException';
 import { FilesystemDisk } from '@/Filesystem/FilesystemDisk';
 import { FilesystemManager } from '@/Filesystem/FilesystemManager';
+import { contentsToBuffer } from '@/Filesystem/Support/contents';
 
 /**
  * A stored blob with its fake timestamps
@@ -58,11 +59,11 @@ export class ArrayFilesystemAdapter implements FilesystemAdapter {
     return this.files.get(normalize(path))?.contents ?? null;
   }
 
-  async put(path: string, contents: string | Buffer, _options?: WriteOptions): Promise<boolean> {
+  async put(path: string, contents: FileContents, _options?: WriteOptions): Promise<boolean> {
     const key = normalize(path);
 
     this.files.set(key, {
-      contents: Buffer.isBuffer(contents) ? contents : Buffer.from(String(contents)),
+      contents: await contentsToBuffer(contents),
       lastModified: Math.floor(Date.now() / 1000),
     });
 

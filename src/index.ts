@@ -1154,12 +1154,30 @@ export { FilesystemDisk } from './Filesystem/FilesystemDisk';
 export { LocalFilesystemAdapter } from './Filesystem/LocalFilesystemAdapter';
 export type { LocalAdapterConfig } from './Filesystem/LocalFilesystemAdapter';
 export { NullFilesystemAdapter } from './Filesystem/NullFilesystemAdapter';
+export { S3FilesystemAdapter, loadAwsS3Packages } from './Filesystem/S3FilesystemAdapter';
+export type {
+  AwsS3Packages,
+  AwsS3PackagesLoader,
+  S3AdapterConfig,
+  S3ClientLike,
+  S3CommandLike,
+  S3Credentials,
+  S3SignedUrlFn,
+  S3Visibility,
+} from './Filesystem/S3FilesystemAdapter';
 export { FileNotFoundException } from './Filesystem/FileNotFoundException';
+export { MissingS3DependencyException, AWS_S3_PACKAGES } from './Filesystem/MissingS3DependencyException';
 export { PathTraversalException } from './Filesystem/PathTraversalException';
+export { S3OperationFailedException } from './Filesystem/S3OperationFailedException';
 
 // Filesystem Contracts
 export type { Disk, Uploadable } from './Filesystem/Contracts/Disk';
-export type { FilesystemAdapter, WriteOptions } from './Filesystem/Contracts/FilesystemAdapter';
+export type {
+  FileContents,
+  FilesystemAdapter,
+  FileStreamResult,
+  WriteOptions,
+} from './Filesystem/Contracts/FilesystemAdapter';
 
 // Image Processing (Illuminate\Image)
 export { Image } from './Image/Image';

@@ -64,6 +64,7 @@ npm install @orchestr-sh/orchestr
 npm install bcrypt        # or argon2 - for those Hash drivers
 npm install @faker-js/faker  # for fake() in model factories
 npm install ioredis       # for the redis queue / cache drivers
+npm install @aws-sdk/client-s3 @aws-sdk/s3-request-presigner  # for the s3 filesystem disk
 ```
 
 ### CLI Setup
@@ -2427,8 +2428,8 @@ class UpdatePostRequest extends FormRequest {
 small `Disk` contract (`put`, `get`, `exists`, `delete`, `copy`, `move`, `size`,
 `lastModified`, `files`/`allFiles`, `directories`/`allDirectories`,
 `makeDirectory`, `deleteDirectory`, `url`, `path`, `temporaryUrl`) over a
-lower-level driver contract, so an S3 disk can be registered later with
-`manager.extend('s3', ...)` without touching callers (OCP). Built in: the
+lower-level driver contract, so another cloud driver can be registered later
+with `manager.extend(...)` without touching callers (OCP). Built in: the
 `local`, `public` and `null` disks with configurable roots and URLs; the local
 adapter jails every path below its root (`..` escapes throw
 `PathTraversalException`) and writes atomically via temp-file + rename:
@@ -2453,6 +2454,45 @@ await Storage.put('notes.txt', 'Hello World'); // default disk
 await Storage.disk('local').delete('notes.txt');
 
 Storage.disk('public').url('avatars/photo.png'); // '/storage/avatars/photo.png'
+```
+
+The `s3` driver runs the same contract against S3-compatible object storage -
+Amazon S3, MinIO, Cloudflare R2, Spaces and friends. AWS SDK v3 is an
+optional peer dependency, resolved lazily like `sharp`, so an app that never
+configures an s3 disk never imports it and one that does gets a single
+actionable `npm install @aws-sdk/client-s3 @aws-sdk/s3-request-presigner`
+message instead of a module-resolution stack trace. Disks accept strings,
+Buffers and readable streams, stream reads and writes, server-side copy and
+move, visibility (`public-read` ACLs, automatically skipped on R2), key
+prefixes through `root`, presigned `temporaryUrl`s, and derive `url` from the
+bucket/endpoint; provider failures throw credential-redacted
+`S3OperationFailedException`s and missing objects surface as
+`FileNotFoundException`, while the same `PathTraversalException` jailing
+applies below the root prefix:
+
+```typescript
+app.register(new ConfigServiceProvider(app, {
+  filesystems: {
+    default: 'local',
+    disks: {
+      photos: {
+        driver: 's3',
+        key: process.env.AWS_ACCESS_KEY_ID, // never interpolated into errors or logs
+        secret: process.env.AWS_SECRET_ACCESS_KEY,
+        region: 'auto',
+        bucket: 'media',
+        endpoint: 'https://account.r2.cloudflarestorage.com', // MinIO: set usePathStyleEndpoint
+        root: 'uploads', // key prefix every path lands under
+        visibility: 'private',
+        url: 'https://cdn.example.com', // public URL base; signed urls use temporaryUrl
+      },
+    },
+  },
+}));
+
+await Storage.disk('photos').put('avatars/photo.png', stream);
+Storage.disk('photos').url('avatars/photo.png'); // https://cdn.example.com/uploads/avatars/photo.png
+await Storage.disk('photos').temporaryUrl('avatars/photo.png', new Date(Date.now() + 60_000));
 ```
 
 Multipart requests (any method with a body, DELETE included) are parsed by
@@ -5718,7 +5758,7 @@ npx orchestr deploy:rollback              # point the project back to the previo
 - ✅ Authentication (session + token guards, remember me, Ensemble user provider, auth/guest middleware)
 - ✅ Password Resets & Email Verification (`Password` facade / `password()` helper - broker with hashed `password_reset_tokens`, expiry + throttling, signed reset-link mail, `password.*` routes, `MustVerifyEmail` concern, signed `verification.verify` URLs, `verified` middleware, throttled resend, `EmailVerificationRequest`)
 - ✅ Authorization (Gate, policies, `can` middleware, gate-backed validation rules)
-- ✅ Filesystem & Uploads (local/public/null disks, path-traversal protection, atomic writes, multipart parsing, UploadedFile storage, upload validation rules)
+- ✅ Filesystem & Uploads (local/public/null disks, S3-compatible cloud disk on optional AWS SDK v3 peers (MinIO, Cloudflare R2, streams, visibility, presigned temporary URLs), path-traversal protection, atomic writes, multipart parsing, UploadedFile storage, upload validation rules)
 - ✅ Image Processing (`Image` facade / manager - Laravel-shaped immutable transformation descriptors (resize, scale, crop, cover, contain, orient, rotate, flips, grayscale, blur, sharpen) applied in declaration order by `ImagePipeline`, path/Buffer/stream inputs with magic-byte format detection, Buffer/data-URL/save/streamed-and-inline/download response outputs with explicit format/quality/metadata, header-level pixel & byte budgets that reject oversized sources before decoding, clear validation exceptions, and the optional `sharp` peer dependency behind an extensible `ImageDriver` contract)
 - ✅ Mail (Mailables rendered through the view system, smtp/log/array/failover transports, storage-disk attachments, queued delivery, fakes & assertions)
 - ✅ Notifications (mail/database/broadcast channels, `Notifiable` models, on-demand routing, stored `DatabaseNotification` rows, queued sends, `NotificationSent`/`NotificationFailed` events, fakes & assertions)

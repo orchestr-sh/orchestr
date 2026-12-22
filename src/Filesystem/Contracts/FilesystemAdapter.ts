@@ -6,8 +6,14 @@
  * the FilesystemManager without editing any caller (OCP).
  *
  * Mirrors Laravel's Illuminate\Contracts\Filesystem\Filesystem as consumed
- * by the FilesystemManager's driver factories.
+ * by the FilesystemManager's driver factories. Core operations are
+ * mandatory; cloud-only conveniences (streams, MIME detection, checksums)
+ * are optional capabilities the disk probes for, mirroring how Laravel
+ * treats temporaryUrl(): absent members are rejected with clear errors
+ * instead of silently no-oping.
  */
+
+import type { Readable } from 'stream';
 
 /**
  * Optional per-operation write options; drivers that understand them
@@ -16,6 +22,22 @@
  */
 export type WriteOptions = Record<string, any>;
 
+/**
+ * Everything an adapter accepts as file contents: literal text, raw bytes
+ * or a readable stream of them.
+ */
+export type FileContents = string | Buffer | Readable;
+
+/**
+ * A streaming read: the file's bytes as a Node readable stream plus the
+ * media type when the driver can determine one.
+ * Laravel: FilesystemAdapter::readStream() returns [$stream, $mimeType]
+ */
+export interface FileStreamResult {
+  stream: Readable;
+  mimeType: string | null;
+}
+
 export interface FilesystemAdapter {
   /**
    * Read a file's raw contents, or null when it does not exist
@@ -23,9 +45,10 @@ export interface FilesystemAdapter {
   get(path: string): Promise<Buffer | null>;
 
   /**
-   * Write a file, creating parent directories as needed
+   * Write a file, creating parent directories as needed; drivers that
+   * understand options (visibility, provider metadata) consume them
    */
-  put(path: string, contents: string | Buffer, options?: WriteOptions): Promise<boolean>;
+  put(path: string, contents: FileContents, options?: WriteOptions): Promise<boolean>;
 
   /**
    * Determine whether a file exists
@@ -98,4 +121,51 @@ export interface FilesystemAdapter {
    * Laravel: FilesystemAdapter::temporaryUrl()
    */
   temporaryUrl?(path: string, expiration: Date | number, options?: WriteOptions): string | Promise<string>;
+
+  /**
+   * Determine whether a file is missing. Drivers omit this when the disk
+   * cannot answer it more cheaply than inverting exists().
+   * Laravel: FilesystemAdapter::missing()
+   */
+  missing?(path: string): Promise<boolean>;
+
+  /**
+   * The file's media type, or null when the driver cannot determine one;
+   * throws FileNotFoundException when the file does not exist
+   * Laravel: FilesystemAdapter::mimeType()
+   */
+  mimeType?(path: string): Promise<string | null>;
+
+  /**
+   * Open the file for streaming reads; throws FileNotFoundException when
+   * missing
+   * Laravel: FilesystemAdapter::readStream()
+   */
+  readStream?(path: string): Promise<FileStreamResult>;
+
+  /**
+   * Write a file from a readable stream, closing it on completion
+   * Laravel: FilesystemAdapter::writeStream()
+   */
+  writeStream?(path: string, stream: Readable, options?: WriteOptions): Promise<boolean>;
+
+  /**
+   * Append contents to a file, creating it when missing
+   * Laravel: FilesystemAdapter::append()
+   */
+  append?(path: string, contents: FileContents, options?: WriteOptions): Promise<boolean>;
+
+  /**
+   * Prepend contents to a file, creating it when missing
+   * Laravel: FilesystemAdapter::prepend()
+   */
+  prepend?(path: string, contents: FileContents, options?: WriteOptions): Promise<boolean>;
+
+  /**
+   * The stored file's checksum (provider checksum metadata, else an ETag),
+   * or null when the driver has none; throws FileNotFoundException when
+   * missing
+   * Laravel: FilesystemAdapter::checksum()
+   */
+  checksum?(path: string): Promise<string | null>;
 }
