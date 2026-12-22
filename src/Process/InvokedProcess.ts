@@ -420,6 +420,9 @@ export class InvokedProcess implements InvokedProcessHandle {
 
   protected onError = (error: Error): void => {
     if (!this.spawned) {
+      // A child that never spawned will not emit 'close', so release the
+      // tracking/timers here before surfacing the startup failure.
+      this.finalize();
       this.rejectStartup(new ProcessStartFailedException(this.commandLine, error));
       return;
     }
