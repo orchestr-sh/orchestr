@@ -14,7 +14,9 @@ import type { EventFake } from '@/Support/Testing/Fakes/EventFake';
 import type { QueueFake } from '@/Support/Testing/Fakes/QueueFake';
 import { Event } from '@/Events/Event';
 import { Cache } from '@/Facades/Cache';
+import { Process } from '@/Facades/Process';
 import { Storage } from '@/Facades/Storage';
+import { ProcessStartFailedException } from '@/Process/Exceptions/ProcessStartFailedException';
 import { Job } from '@/Queue/Job';
 import { FakeCacheManager as FakeCacheManagerClass } from '@/Support/Testing/Fakes/CacheFake';
 import { TestCase } from '@/Testing';
@@ -196,6 +198,34 @@ describe('fake lifecycle', () => {
   }
 
   new LeakTest();
+
+  // Process fakes live on a factory that outlives the application, so the
+  // TestCase has to undo them explicitly - including stray prevention.
+  class ProcessFakeLeakTest extends TestCase {
+    async testItFakesProcessesOnce() {
+      const factory = this.fakeProcesses({ 'orchestr-no-such-binary-xyz*': Process.result('faked') });
+
+      factory.preventStrayProcesses();
+
+      const result = await Process.run(['orchestr-no-such-binary-xyz']);
+
+      expect(result.output()).toBe('faked\n');
+      expect(factory.preventingStrayProcesses()).toBe(true);
+      factory.assertRan(['orchestr-no-such-binary-xyz']);
+    }
+
+    async testItRunsProcessesAgainAfterTeardown() {
+      expect(Process.isFaking()).toBe(false);
+      expect(Process.isRecording()).toBe(false);
+      expect(Process.preventingStrayProcesses()).toBe(false);
+      expect(Process.recorded()).toEqual([]);
+
+      // No fake answers, no stray guard blocks: the OS says no.
+      await expect(Process.run(['orchestr-no-such-binary-xyz'])).rejects.toThrow(ProcessStartFailedException);
+    }
+  }
+
+  new ProcessFakeLeakTest();
 
   it('http fake answers plain object stubs as JSON', async () => {
     const { fakeHttp } = await import('@/Support/Testing/Fakes/HttpFake');

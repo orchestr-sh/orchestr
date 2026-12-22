@@ -308,11 +308,11 @@ export type {
 
 // Process Execution (Illuminate\Process)
 export { Factory as ProcessFactory, defaultFactory as defaultProcessFactory } from './Process/Factory';
-export type { ProcessTracker } from './Process/Factory';
+export type { ProcessAssertion, ProcessTracker, RecordedProcess } from './Process/Factory';
 export { PendingProcess } from './Process/PendingProcess';
 export type { ProcessCommand, ProcessEnvironment, ProcessInput } from './Process/PendingProcess';
 export { InvokedProcess } from './Process/InvokedProcess';
-export type { InvokedProcessOptions } from './Process/InvokedProcess';
+export type { InvokedProcessHandle, InvokedProcessOptions } from './Process/InvokedProcess';
 export { ProcessResult } from './Process/ProcessResult';
 export type { ProcessResultSnapshot } from './Process/ProcessResult';
 export { Pool } from './Process/Pool';
@@ -321,6 +321,14 @@ export { InvokedProcessPool } from './Process/InvokedProcessPool';
 export { ProcessPoolResults } from './Process/ProcessPoolResults';
 export { Pipe } from './Process/Pipe';
 export type { PipeCommands, PipeConfigurer, PipeOutputHandler } from './Process/Pipe';
+export { FakeInvokedProcess } from './Process/FakeInvokedProcess';
+export { FakeProcessDescription } from './Process/FakeProcessDescription';
+export type { FakeProcessOutputChunk } from './Process/FakeProcessDescription';
+export { FakeProcessResult } from './Process/FakeProcessResult';
+export type { FakeProcessOutput } from './Process/FakeProcessResult';
+export { FakeProcessSequence } from './Process/FakeProcessSequence';
+export type { FakeProcessEmptyValue, FakeProcessSequenceItem } from './Process/FakeProcessSequence';
+export type { FakeProcessDefinition, FakeProcessHandler, FakeProcessValue } from './Process/FakeProcessHandlers';
 export type { ProcessOutputHandler, ProcessOutputStream, ProcessSignal } from './Process/Contracts/InvokedProcess';
 export type { InvokedProcess as InvokedProcessContract } from './Process/Contracts/InvokedProcess';
 export type { ProcessResult as ProcessResultContract, ProcessFailureCallback } from './Process/Contracts/ProcessResult';

@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import { Process } from '@/Facades/Process';
 import { ProcessTimedOutException } from '@/Process/Exceptions/ProcessTimedOutException';
+import { InvokedProcess } from '@/Process/InvokedProcess';
 import { activeProcessCount, disposeProcessesOnExit, nodeScript, sleep } from './support';
 
 disposeProcessesOnExit();
@@ -40,7 +41,10 @@ describe('start + wait', () => {
   });
 
   it('exposes command() and a process result that references the invoked handle', async () => {
-    const invoked = await Process.start(nodeScript('console.log("x");'));
+    // Real invocations come back as InvokedProcess; faked ones as
+    // FakeInvokedProcess. Both share the handle contract, so the concrete
+    // class is asserted explicitly here.
+    const invoked = (await Process.start(nodeScript('console.log("x");'))) as InvokedProcess;
     const result = await invoked.wait();
 
     expect(invoked.command()).toContain('-e');
@@ -121,15 +125,17 @@ describe('resource cleanup', () => {
     const invoked = await Process.timeout(20).idleTimeout(5).start(nodeScript('console.log("all done");'));
     await invoked.wait();
 
-    const internals = invoked as any;
+    // Only a real child has streams, and only its internals hold the timers.
+    const handle = invoked as InvokedProcess;
+    const internals = handle as any;
 
     // No child listeners remain...
-    expect(invoked.child.listenerCount('spawn')).toBe(0);
-    expect(invoked.child.listenerCount('error')).toBe(0);
-    expect(invoked.child.listenerCount('exit')).toBe(0);
-    expect(invoked.child.listenerCount('close')).toBe(0);
-    expect(invoked.child.stdout?.listenerCount('data') ?? 0).toBe(0);
-    expect(invoked.child.stderr?.listenerCount('data') ?? 0).toBe(0);
+    expect(handle.child.listenerCount('spawn')).toBe(0);
+    expect(handle.child.listenerCount('error')).toBe(0);
+    expect(handle.child.listenerCount('exit')).toBe(0);
+    expect(handle.child.listenerCount('close')).toBe(0);
+    expect(handle.child.stdout?.listenerCount('data') ?? 0).toBe(0);
+    expect(handle.child.stderr?.listenerCount('data') ?? 0).toBe(0);
 
     // ...no timers remain...
     expect(internals.totalTimer).toBeNull();
@@ -137,7 +143,7 @@ describe('resource cleanup', () => {
     expect(internals.killTimer).toBeNull();
 
     // ...stdin is gone, and the factory no longer tracks the process.
-    expect(invoked.child.stdin?.destroyed).toBe(true);
+    expect(handle.child.stdin?.destroyed).toBe(true);
     expect(activeProcessCount()).toBe(0);
   });
 });

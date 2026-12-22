@@ -8,30 +8,63 @@
  * can stop anything still running - the Node analogue of Symfony's
  * kill-on-destruct behaviour, which has no engine equivalent here.
  *
- * Faking (`fake`, `result`, `describe`, `sequence`, assertions,
- * `preventStrayProcesses`) lives in a separate ticket; the recording seams
- * below are the only hooks reserved for it. Pools and pipes (`pool`,
- * `concurrently`, `pipe`) fan out over the same PendingProcess builder.
+ * Faking is the testing half of the component: `fake()` installs command
+ * patterns answered by `result()`, `describe()` or `sequence()` payloads
+ * without ever spawning a child, every faked invocation is recorded for
+ * `assertRan`/`assertRanTimes`/`assertDidntRun`/`assertRanInOrder`, and
+ * `preventStrayProcesses()` turns an unmatched command into an error
+ * instead of real execution. `stopFaking()` restores real execution, and
+ * the test case calls it on teardown so fakes never leak between tests.
+ *
+ * Pools and pipes (`pool`, `concurrently`, `pipe`) fan out over the same
+ * PendingProcess builder, so they are faked and recorded through it too.
  *
  * @example
  * ```typescript
- * const result = await Process.run(['ls', '-la']);
+ * Process.fake({ 'git *': Process.result('nothing to commit') });
+ * Process.preventStrayProcesses();
  *
- * const invoked = await Process.timeout(120).start(['bash', 'import.sh']);
- * const final = await invoked.wait();
+ * const result = await Process.run('git status');
+ * result.output(); // 'nothing to commit\n'
+ *
+ * Process.assertRan('git status');
  * ```
  */
 
 import type { ProcessOutputHandler } from './Contracts/InvokedProcess';
 import type { ProcessResult as ProcessResultContract } from './Contracts/ProcessResult';
-import type { InvokedProcess } from './InvokedProcess';
+import type { FakeProcessDefinition, FakeProcessHandler, FakeProcessHandlerEntry } from './FakeProcessHandlers';
+import type { FakeProcessOutput } from './FakeProcessResult';
+import type { FakeProcessSequenceItem } from './FakeProcessSequence';
+import type { InvokedProcess, InvokedProcessHandle } from './InvokedProcess';
 import type { ProcessCommand, ProcessEnvironment, ProcessInput } from './PendingProcess';
 import type { PipeCommands, PipeConfigurer, PipeOutputHandler } from './Pipe';
 import type { PoolCommands, PoolConfigurer, PoolOutputHandler } from './Pool';
 import type { ProcessPoolResults } from './ProcessPoolResults';
+import { FakeProcessDescription } from './FakeProcessDescription';
+import {
+  commandMatches,
+  fakeDefinitionSequences,
+  mergeFakeHandlers,
+  normalizeFakeHandlers,
+} from './FakeProcessHandlers';
+import { FakeProcessResult } from './FakeProcessResult';
+import { FakeProcessSequence } from './FakeProcessSequence';
 import { PendingProcess } from './PendingProcess';
 import { Pipe } from './Pipe';
 import { Pool } from './Pool';
+
+/**
+ * One faked invocation: the pending process that ran and the result it
+ * reported - Laravel's `$recorded` pair.
+ */
+export type RecordedProcess = [PendingProcess, ProcessResultContract];
+
+/**
+ * What the assertions accept: a command string, an argument array, or a
+ * predicate handed the pending process and its result.
+ */
+export type ProcessAssertion = ProcessCommand | ((pending: PendingProcess, result: ProcessResultContract) => unknown);
 
 /**
  * The minimal surface InvokedProcess needs from its factory (tracking);
@@ -50,10 +83,33 @@ export class Factory implements ProcessTracker {
   protected running: Set<InvokedProcess> = new Set();
 
   /**
+   * Whether invoked processes are being recorded for assertions
+   */
+  protected recording = false;
+
+  /**
+   * The recorded (pending process, result) pairs, in invocation order
+   */
+  protected recordedPairs: RecordedProcess[] = [];
+
+  /**
+   * The registered fake handlers, in registration order
+   */
+  protected fakeHandlers: FakeProcessHandlerEntry[] = [];
+
+  /**
+   * Whether an unmatched process throws instead of really running
+   */
+  protected preventStray = false;
+
+  /**
    * Create a new pending process associated with this factory.
+   *
+   * The fake table travels with it, which is where faking hooks into
+   * every entry point - including pools and pipes.
    */
   newPendingProcess(): PendingProcess {
-    return new PendingProcess(this);
+    return new PendingProcess(this).withFakeHandlers(this.fakeHandlers);
   }
 
   /**
@@ -149,8 +205,11 @@ export class Factory implements ProcessTracker {
 
   /**
    * Start a process in the background.
+   *
+   * Returns a real InvokedProcess, or a FakeInvokedProcess while the
+   * command is faked - both through the same handle contract.
    */
-  async start(command?: ProcessCommand, output?: ProcessOutputHandler): Promise<InvokedProcess> {
+  async start(command?: ProcessCommand, output?: ProcessOutputHandler): Promise<InvokedProcessHandle> {
     return this.newPendingProcess().start(command, output);
   }
 
@@ -180,6 +239,265 @@ export class Factory implements ProcessTracker {
    */
   async pipe(commands: PipeCommands | PipeConfigurer, output?: PipeOutputHandler): Promise<ProcessResultContract> {
     return new Pipe(this, commands).run(output);
+  }
+
+  // ==================== Faking ====================
+
+  /**
+   * Create a fake process result for use as a fake answer.
+   *
+   * Output may be a string or a list of lines; both normalise to text that
+   * ends in exactly one newline, like a real stream.
+   *
+   * Laravel: Factory::result()
+   */
+  result(output: FakeProcessOutput = '', errorOutput: FakeProcessOutput = '', exitCode = 0): FakeProcessResult {
+    return new FakeProcessResult('', exitCode, output, errorOutput);
+  }
+
+  /**
+   * Begin describing a fake process lifecycle: staged output, running
+   * iterations, signals and a final exit code, without a child.
+   *
+   * Laravel: Factory::describe()
+   */
+  describe(): FakeProcessDescription {
+    return new FakeProcessDescription();
+  }
+
+  /**
+   * Begin describing a fake process sequence: each matching invocation
+   * takes the next result or description.
+   *
+   * Laravel: Factory::sequence()
+   */
+  sequence(processes: FakeProcessSequenceItem[] = []): FakeProcessSequence {
+    return new FakeProcessSequence(processes);
+  }
+
+  /**
+   * Indicate that processes should be faked.
+   *
+   * Without arguments every command answers with an empty successful
+   * result; a callback becomes the catch-all; a map registers one fake per
+   * command pattern (wildcards included), with the most specific pattern
+   * answering a command. Patterns already registered that are not mentioned
+   * stay in place, and recording restarts from an empty log so each test
+   * asserts on its own invocations.
+   *
+   * Laravel: Factory::fake()
+   */
+  fake(definition?: FakeProcessDefinition | FakeProcessHandler | null): this {
+    this.recording = true;
+    this.recordedPairs = [];
+
+    if (definition === null || definition === undefined || typeof definition === 'function') {
+      this.fakeHandlers = normalizeFakeHandlers(definition);
+
+      return this;
+    }
+
+    for (const sequence of fakeDefinitionSequences(definition)) {
+      sequence.reset();
+    }
+
+    this.fakeHandlers = mergeFakeHandlers(this.fakeHandlers, normalizeFakeHandlers(definition));
+
+    return this;
+  }
+
+  /**
+   * Whether the factory answers processes from its fake table.
+   */
+  isFaking(): boolean {
+    return this.fakeHandlers.length > 0;
+  }
+
+  /**
+   * Drop the fake table, the stray guard, recording and the recorded pairs:
+   * the factory behaves exactly like a fresh one again.
+   *
+   * Laravel relies on a fresh container per test; the default factory here
+   * is process-wide, so faking needs an explicit reset (the TestCase calls
+   * this on teardown). Use flushRecorded() to keep the log but start a new
+   * recording round.
+   */
+  stopFaking(): this {
+    this.fakeHandlers = [];
+    this.recordedPairs = [];
+    this.recording = false;
+    this.preventStray = false;
+
+    return this;
+  }
+
+  /**
+   * Indicate that an exception should be thrown if any process is not
+   * faked, raised before a child would be spawned.
+   *
+   * Laravel: Factory::preventStrayProcesses()
+   */
+  preventStrayProcesses(prevent = true): this {
+    this.preventStray = prevent;
+
+    return this;
+  }
+
+  /**
+   * Determine if stray processes are being prevented.
+   *
+   * Laravel: Factory::preventingStrayProcesses()
+   */
+  preventingStrayProcesses(): boolean {
+    return this.preventStray;
+  }
+
+  /**
+   * Whether processes are being recorded, Laravel: Factory::isRecording()
+   */
+  isRecording(): boolean {
+    return this.recording;
+  }
+
+  /**
+   * Record a faked process when recording is on.
+   *
+   * Laravel: Factory::recordIfRecording()
+   *
+   * @internal
+   */
+  recordIfRecording(process: PendingProcess, result: ProcessResultContract): this {
+    if (this.isRecording()) {
+      this.record(process, result);
+    }
+
+    return this;
+  }
+
+  /**
+   * Record one invoked process and the result it reported.
+   *
+   * Laravel: Factory::record()
+   *
+   * @internal
+   */
+  record(process: PendingProcess, result: ProcessResultContract): this {
+    this.recordedPairs.push([process, result]);
+
+    return this;
+  }
+
+  /**
+   * The recorded (pending process, result) pairs, in invocation order.
+   *
+   * Laravel reaches for the public `$recorded` property; JS gives
+   * properties and methods one namespace, so it is an accessor here.
+   */
+  recorded(): RecordedProcess[] {
+    return [...this.recordedPairs];
+  }
+
+  /**
+   * Forget every recorded invocation.
+   */
+  flushRecorded(): this {
+    this.recordedPairs = [];
+
+    return this;
+  }
+
+  // ==================== Assertions ====================
+
+  /**
+   * Assert that a process was recorded matching the command or truth test.
+   *
+   * Laravel: Factory::assertRan()
+   */
+  assertRan(matcher: ProcessAssertion): this {
+    if (this.matched(matcher).length === 0) {
+      throw new Error(`An expected process was not invoked.\nRecorded: ${describeRecorded(this.recordedPairs)}`);
+    }
+
+    return this;
+  }
+
+  /**
+   * Assert that a process was recorded the given number of times.
+   *
+   * Laravel: Factory::assertRanTimes()
+   */
+  assertRanTimes(matcher: ProcessAssertion, times = 1): this {
+    const count = this.matched(matcher).length;
+
+    if (count !== times) {
+      throw new Error(`An expected process ran ${count} times instead of ${times} times.`);
+    }
+
+    return this;
+  }
+
+  /**
+   * Assert that the given processes were recorded, in this exact order and
+   * count.
+   *
+   * Laravel: Factory::assertRanInOrder()
+   */
+  assertRanInOrder(matchers: ProcessAssertion[]): this {
+    if (this.recordedPairs.length !== matchers.length) {
+      throw new Error(
+        `An expected process was not invoked. Recorded [${this.recordedPairs.length}] processes instead of [${matchers.length}].`
+      );
+    }
+
+    matchers.forEach((matcher, index) => {
+      const [process, result] = this.recordedPairs[index];
+
+      if (!matchesAssertion(matcher, process, result)) {
+        throw new Error(`An expected process (#${index + 1}) was not invoked.`);
+      }
+    });
+
+    return this;
+  }
+
+  /**
+   * Assert that a process was not recorded matching the command or test.
+   *
+   * Laravel: Factory::assertNotRan()
+   */
+  assertNotRan(matcher: ProcessAssertion): this {
+    if (this.matched(matcher).length > 0) {
+      throw new Error('An unexpected process was invoked.');
+    }
+
+    return this;
+  }
+
+  /**
+   * Alias of assertNotRan, Laravel: Factory::assertDidntRun()
+   */
+  assertDidntRun(matcher: ProcessAssertion): this {
+    return this.assertNotRan(matcher);
+  }
+
+  /**
+   * Assert that no process was recorded at all.
+   *
+   * Laravel: Factory::assertNothingRan()
+   */
+  assertNothingRan(): this {
+    if (this.recordedPairs.length > 0) {
+      throw new Error(`An unexpected process was invoked: ${describeRecorded(this.recordedPairs)}.`);
+    }
+
+    return this;
+  }
+
+  /**
+   * Recorded pairs answering an assertion matcher.
+   */
+  matched(matcher: ProcessAssertion): RecordedProcess[] {
+    return this.recordedPairs.filter(([process, result]) => matchesAssertion(matcher, process, result));
   }
 
   /**
@@ -216,6 +534,25 @@ export class Factory implements ProcessTracker {
       }
     }
   }
+}
+
+/**
+ * Whether a recorded pair answers an assertion matcher: predicates get the
+ * pending process and its result, command matchers compare verbatim.
+ */
+function matchesAssertion(matcher: ProcessAssertion, process: PendingProcess, result: ProcessResultContract): boolean {
+  return typeof matcher === 'function' ? !!matcher(process, result) : commandMatches(matcher, process);
+}
+
+/**
+ * Assertion failure context: the commands that actually ran.
+ */
+function describeRecorded(pairs: RecordedProcess[]): string {
+  if (pairs.length === 0) {
+    return 'no processes';
+  }
+
+  return pairs.map(([, result]) => result.command()).join(', ');
 }
 
 /**
