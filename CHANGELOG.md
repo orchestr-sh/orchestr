@@ -1,3 +1,5 @@
+## [1.12.25](https://github.com/orchestr-sh/orchestr/compare/v1.12.24...v1.12.25) (2026-12-22)
+
 ## [1.12.24](https://github.com/orchestr-sh/orchestr/compare/v1.12.23...v1.12.24) (2026-12-22)
 
 ## [1.12.23](https://github.com/orchestr-sh/orchestr/compare/v1.12.22...v1.12.23) (2026-12-22)
