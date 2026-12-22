@@ -1,4 +1,5 @@
 import { IncomingMessage, ServerResponse, createServer, Server } from 'http';
+import type { DeferredCallbackRegistryContract } from '@/Concurrency/Contracts/DeferredCallbackRegistry';
 import type { CookieQueueingFactory } from '@/Cookie/Contracts/QueueingFactory';
 import type { Handler } from '@/Foundation/Exceptions';
 import type { ContextRepositoryContract } from '@/Log/Context/Contracts/ContextRepository';
@@ -40,11 +41,28 @@ export class Kernel {
    * scope instead: values added during the request are visible to everything
    * the request does - logging, queued dispatches - and are dropped when it
    * finishes, so concurrent and subsequent requests never observe them.
+   *
+   * When the Concurrency component is registered, the request additionally
+   * runs inside a deferred-callback scope: work parked with
+   * `Concurrency.defer(...)` executes only after the response has been sent
+   * (once the pipeline resolves, everything has been flushed to the
+   * transport), exactly once, and only for the request that deferred it -
+   * Laravel's terminate-after-response behaviour with per-request isolation.
+   * Callbacks still skipped on 4xx/5xx responses are the ones not marked
+   * `always` (Laravel: the same status gate in its deferred flush).
    */
   async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const context = this.logContext();
+    const deferred = this.deferredCallbacks();
 
-    return context ? context.scope(() => this.handleWithinContext(req, res)) : this.handleWithinContext(req, res);
+    const run = () =>
+      context ? context.scope(() => this.handleWithinContext(req, res)) : this.handleWithinContext(req, res);
+
+    if (deferred) {
+      return deferred.scope(run, () => res.statusCode < 400);
+    }
+
+    return run();
   }
 
   /**
@@ -58,6 +76,20 @@ export class Kernel {
     }
 
     return this.app.make<ContextRepositoryContract>('log.context');
+  }
+
+  /**
+   * The deferred-callback registry the kernel opens a request scope with, when
+   * ConcurrencyServiceProvider is registered. Type-only contract dependency,
+   * so Foundation never imports the Concurrency subsystem at runtime.
+   * Laravel: DeferredCallbackCollection resolved during Kernel::terminate()
+   */
+  private deferredCallbacks(): DeferredCallbackRegistryContract | null {
+    if (!this.app.bound('concurrency.deferred')) {
+      return null;
+    }
+
+    return this.app.make<DeferredCallbackRegistryContract>('concurrency.deferred');
   }
 
   private async handleWithinContext(req: IncomingMessage, res: ServerResponse): Promise<void> {

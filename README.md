@@ -36,6 +36,7 @@ Requires Node `^22.18.0 || >=24.0.0` and TypeScript `>=5`.
 - [Notifications](#notifications)
 - [HTTP Client](#http-client)
 - [Process Execution](#process-execution)
+- [Concurrent Tasks](#concurrent-tasks)
 - [Localization](#localization)
 - [Collections, Strings & Helpers](#collections-strings--helpers)
 - [Configuration & Environment](#configuration--environment)
@@ -2983,6 +2984,90 @@ await Process.run('npm test'); // throws: Attempted process [npm test] without a
 guard, and clears the recording; `TestCase.fakeProcesses()` installs fakes and
 undoes them on teardown, so faking never leaks between tests.
 
+## Concurrent Tasks
+
+Slow, independent operations can run at the same time through the Laravel-shaped
+`Concurrency` facade: `run(tasks, timeout?)` executes the tasks and answers with
+their results in the caller's own shape - positional for arrays, same keys for
+records - while `defer(tasks)` parks work to run after the response has been
+sent. Three drivers implement one contract: `process` (each task in a supervised
+Node child, Laravel 13's default), `worker` (each task in a `worker_threads`
+worker), and `sync` (sequential in the parent, for deterministic tests).
+
+```typescript
+import { Concurrency } from '@orchestr-sh/orchestr/Facades';
+
+const [userCount, orderCount] = await Concurrency.run([
+  () => countUsers(), // self-contained functions only, see below
+  () => countOrders(),
+]);
+
+const counts = await Concurrency.run({
+  users: () => countUsers(),
+  orders: () => countOrders(),
+}); // { users: ..., orders: ... }
+
+// Each task may run at most 30 seconds; exceeding it terminates the task's
+// worker/child and rejects with TaskTimedOutException (named by task key).
+await Concurrency.run([slowA, slowB], 30);
+
+// Pick a driver per call, or set config('concurrency.default') / CONCURRENCY_DRIVER.
+const results = await Concurrency.driver('worker').run([...]);
+```
+
+Node's serialization note, versus PHP: JS functions carry their scope chain and
+there is no `use (...)` equivalent, so tasks must be **self-contained**. The
+process and worker drivers serialize `fn.toString()` through a deterministic
+wire format and fail explicitly - `TaskSerializationException`, naming the
+captured identifiers - instead of silently reading a same-named global in the
+child. For tasks that need module-scope dependencies, pass a module task; the
+worker/child imports it by path (relative to the app base path) and invokes the
+named export with structured-clone-safe arguments:
+
+```typescript
+await Concurrency.run([
+  { module: 'app/Tasks/report.mjs', export: 'sendReport', arguments: [{ day: 'yesterday' }] },
+]);
+```
+
+Inputs and results only cross the boundary when they are transferable: plain
+data, `Date`, `RegExp`, `Map`, `Set`, `BigInt`, typed arrays and errors in both
+isolated drivers (`structuredClone` natively in workers, a tagged JSON envelope
+in children); functions, sockets and other live values reject with a
+serialization error rather than degrading. Task rejections arrive as
+`TaskFailedException` carrying the original task key plus the child/worker-side
+stack; failed runs terminate every sibling's resources before settling, so no
+worker or child is ever leaked.
+
+### Deferring Work
+
+`Concurrency.defer(...)` registers tasks during a request and runs them only
+after the response has been sent - exactly once, per request (Node serves many
+requests concurrently, so deferred buckets are async-scoped, not process-global
+like Laravel's PHP request model). Failures in deferred work go through the
+exception handler (nothing is thrown at an already-finished response), `always`
+callbacks also run after failed requests/commands, and the console and test
+shutdown paths await pending work before exiting:
+
+```typescript
+router.post('/orders', (req, res) => {
+  const order = Order.create(req.body);
+
+  Concurrency.defer([
+    () => reportMetrics(), // runs after the response is flushed
+    () => warmCaches(),
+  ]);
+
+  res.json(order);
+});
+```
+
+With `ConcurrencyServiceProvider` registered, the HTTP kernel flushes each
+request's deferred callbacks after sending the response, and `TestCase` flushes
+anything left over at teardown (defaulting `concurrency.default` to `sync`, the
+Laravel testing posture). `manager.dispose()` / application shutdown stop all
+in-flight workers and children; a process `'exit'` hook kills children too.
+
 ## Localization
 
 
@@ -4980,6 +5065,7 @@ npx orchestr deploy:rollback              # point the project back to the previo
 - ✅ Notifications (mail/database/broadcast channels, `Notifiable` models, on-demand routing, stored `DatabaseNotification` rows, queued sends, `NotificationSent`/`NotificationFailed` events, fakes & assertions)
 - ✅ HTTP Client (`Http` facade / `http()` helper - fluent PendingRequest, verbs, JSON/form/multipart bodies, auth headers, digest challenge, sinks, retries with backoff, `throw`/`throwIf`/`retryWhen` hooks, fakes with pattern stubs, sequences & assertions, pluggable `Transport` over Node's `fetch`)
 - ✅ Process Execution (`Process` facade - Laravel-shaped `PendingProcess`/`InvokedProcess`/`ProcessResult` over `node:child_process`: shell-free array commands, explicit string-shell, `path`/`input`/`env` (with removal)/`timeout`/`idleTimeout`/`forever`/`quietly`/`tty`, real-time output callbacks, signals, incremental output, `wait`/`waitUntil`, failed/timeout/start exceptions, and `dispose()` child cleanup; pools and pipes over the same builder; and process fakes - `fake`/`result`/`sequence`/`describe`, `assertRan`/`assertRanTimes`/`assertDidntRun`/`assertRanInOrder`, `preventStrayProcesses`)
+- ✅ Concurrent Tasks (`Concurrency` facade - Laravel-shaped `run(tasks, timeout?)`/`defer(tasks)` over `process` (supervised `node -e` children), `worker` (`worker_threads`) and `sync` drivers: positional/named results, per-task timeouts with sibling cleanup, deterministic function serialization that rejects captured lexical state, structured-clone-safe transfer, module tasks as the documented alternative, after-response deferred execution with per-request isolation + exception-handler reporting, and dispose/no-orphan guarantees)
 - ✅ Localization (Translator with `:name` replacement, `|` pluralization & `{n}`/`[min,max]` specs, locale fallback chain, JSON + nested object/TS language files, `package::file.key` namespaces, `__()` / `trans_choice()`, `Lang` facade, `Accept-Language` middleware, translated validation messages, `lang:publish`)
 - ✅ Broadcasting (`Broadcast` facade / `broadcast()` helper - log/null/pusher drivers over the HTTP client, `ShouldBroadcast`/`ShouldBroadcastNow` events with `broadcastOn`/`broadcastAs`/`broadcastWith`/`broadcastWhen`/`broadcastQueue`, channel + presence authorization callbacks, the `/broadcasting/auth` controller & route helper, queued delivery through the queue subsystem, and `Broadcast::fake()` assertions)
 - ✅ Testing Framework (TestCase over the real Kernel, RefreshDatabase/DatabaseTransactions, response & database assertions, acting-as, service fakes, time travel)

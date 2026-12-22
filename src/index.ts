@@ -338,6 +338,52 @@ export { ProcessTimedOutException } from './Process/Exceptions/ProcessTimedOutEx
 export type { ProcessTimeoutType } from './Process/Exceptions/ProcessTimedOutException';
 export { Process } from './Facades/Process';
 
+// Concurrency Execution (Illuminate\Concurrency)
+export { ConcurrencyManager, CONCURRENCY_DEFAULTS, defaultConcurrencyManager } from './Concurrency/ConcurrencyManager';
+export type { ConcurrencyDriverContext, ConcurrencyDriverFactory } from './Concurrency/ConcurrencyManager';
+export { ConcurrencyServiceProvider, forgetConcurrencyManager } from './Concurrency/ConcurrencyServiceProvider';
+export {
+  isModuleTask,
+  serializeFunctionTask,
+  serializeModuleTask,
+  serializeTask,
+  shapeResults,
+  taskEntries,
+  TASK_GLOBALS,
+} from './Concurrency/Tasks';
+export type {
+  ConcurrencyModuleTask,
+  ConcurrencyTask,
+  ConcurrencyTaskFunction,
+  SerializedFunctionTask,
+  SerializedModuleTask,
+  SerializedTask,
+} from './Concurrency/Tasks';
+export type {
+  ConcurrencyDriver,
+  ConcurrencyResult,
+  ConcurrencyTaskList,
+  ConcurrencyTimeout,
+} from './Concurrency/Contracts/Driver';
+export type { ConcurrencyTaskKey } from './Concurrency/Exceptions/TaskFailedException';
+export type { DeferredCallbackRegistryContract } from './Concurrency/Contracts/DeferredCallbackRegistry';
+export { DeferredCallback } from './Concurrency/DeferredCallback';
+export { DeferredCallbackRegistry } from './Concurrency/DeferredCallbackRegistry';
+export type { DeferredFailureReporter } from './Concurrency/DeferredCallbackRegistry';
+export { ProcessDriver } from './Concurrency/Drivers/ProcessDriver';
+export type { ProcessDriverOptions } from './Concurrency/Drivers/ProcessDriver';
+export { SyncDriver as ConcurrencySyncDriver } from './Concurrency/Drivers/SyncDriver';
+export { WorkerDriver } from './Concurrency/Drivers/WorkerDriver';
+export { ENVELOPE_MARKER } from './Concurrency/EntryPoints';
+export { decodeValue, parseEnvelope, reviveRemoteError } from './Concurrency/StructuredValue';
+export type { RemoteTaskError, TaskEnvelope } from './Concurrency/StructuredValue';
+export { ConcurrencyException } from './Concurrency/Exceptions/ConcurrencyException';
+export { TaskFailedException } from './Concurrency/Exceptions/TaskFailedException';
+export { TaskSerializationException } from './Concurrency/Exceptions/TaskSerializationException';
+export type { TaskSerializationProblem } from './Concurrency/Exceptions/TaskSerializationException';
+export { TaskTimedOutException } from './Concurrency/Exceptions/TaskTimedOutException';
+export { Concurrency } from './Facades/Concurrency';
+
 // Ensemble Observers & Scopes
 export { ObserverRegistry, OBSERVER_EVENTS } from './Database/Ensemble/Observers';
 export type {

@@ -17,6 +17,7 @@
  *   shared by the kernel and every command (DRY).
  */
 
+import type { DeferredCallbackRegistryContract } from '@/Concurrency/Contracts/DeferredCallbackRegistry';
 import { Application } from '@/Foundation/Application';
 import type { ParsedSignature, SignatureArgument, SignatureOption } from './Input/CommandSignature';
 import { Command, CommandOptions } from './Command';
@@ -109,6 +110,12 @@ export class ConsoleKernel {
    * Arguments and options are validated against the command's signature
    * before `handle()` executes; resolved positional arguments and the
    * merged option record are what the command receives.
+   *
+   * With ConcurrencyServiceProvider registered, the dispatch runs inside a
+   * deferred-callback scope: `Concurrency.defer(...)` work is awaited before
+   * this method resolves (console commands have no response to send, so
+   * command completion is their terminate point). A command that fails runs
+   * only callbacks marked `always`, matching the HTTP kernel's gate.
    */
   async handle(commandName: string, args: string[] = [], options: CommandOptions = {}): Promise<void> {
     const command = this.commands.get(commandName);
@@ -123,7 +130,23 @@ export class ConsoleKernel {
     command.setStyle(this.getStyle());
     command.setInput(input);
 
-    await command.handle(input.getArgumentsPositional(), input.getOptions());
+    const dispatch = () => command.handle(input.getArgumentsPositional(), input.getOptions());
+
+    const deferred = this.deferredCallbacks();
+
+    return deferred ? deferred.scope(dispatch) : dispatch();
+  }
+
+  /**
+   * The deferred-callback registry, when ConcurrencyServiceProvider bound it.
+   * Type-only contract dependency (same seam style as the HTTP kernel).
+   */
+  private deferredCallbacks(): DeferredCallbackRegistryContract | null {
+    if (!this.app.bound('concurrency.deferred')) {
+      return null;
+    }
+
+    return this.app.make<DeferredCallbackRegistryContract>('concurrency.deferred');
   }
 
   /**

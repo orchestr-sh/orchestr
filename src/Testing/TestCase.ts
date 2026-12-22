@@ -46,8 +46,10 @@
  *    ```
  */
 
+import type { ConcurrencyManager } from '@/Concurrency/ConcurrencyManager';
 import type { ServiceProvider as ServiceProviderContract } from '@/Foundation/ServiceProvider';
 import { CacheServiceProvider } from '@/Cache/CacheServiceProvider';
+import { ConcurrencyServiceProvider, forgetConcurrencyManager } from '@/Concurrency/ConcurrencyServiceProvider';
 import { CookieServiceProvider } from '@/Cookie/CookieServiceProvider';
 import { DatabaseManager } from '@/Database/DatabaseManager';
 import { DatabaseServiceProvider } from '@/Database/DatabaseServiceProvider';
@@ -153,6 +155,7 @@ export abstract class BaseTestCase {
     return [
       DatabaseServiceProvider,
       CacheServiceProvider,
+      ConcurrencyServiceProvider,
       CookieServiceProvider,
       EventServiceProvider as unknown as ServiceProviderClass,
       FilesystemServiceProvider,
@@ -171,6 +174,9 @@ export abstract class BaseTestCase {
     return {
       app: { name: 'Orchestr Test', env: 'testing', debug: true, key: 'base64:dGVzdC1rZXktdGhyb3V0aC10aGUtd3lyZQ==' },
       cache: { default: 'array', prefix: 'orchestr_test_', stores: { array: { driver: 'array' } } },
+      // Deterministic, parent-process task execution in tests; the Concurrency
+      // suites opt into process/worker drivers explicitly.
+      concurrency: { default: 'sync' },
       database: {
         default: 'sqlite',
         connections: {
@@ -351,6 +357,8 @@ export abstract class BaseTestCase {
       await callback();
     }
 
+    await this.flushConcurrency();
+
     await this.flushDatabase();
 
     Route.flushPatterns();
@@ -363,6 +371,29 @@ export abstract class BaseTestCase {
 
     this.applicationCreated = false;
     this.booted = false;
+  }
+
+  /**
+   * Test shutdown path for the Concurrency component: await anything still
+   * deferred (a `defer(...)` outside a request parks in the process-wide
+   * bucket), then terminate live workers/children so no task outlives the
+   * test. Laravel's TestCase likewise runs the deferred collection before
+   * flushing the application.
+   */
+  protected async flushConcurrency(): Promise<void> {
+    if (!this.applicationCreated || !this.app.bound('concurrency')) {
+      return;
+    }
+
+    try {
+      const manager = this.app.make<ConcurrencyManager>('concurrency');
+
+      await manager.flushDeferred();
+      await manager.dispose();
+      forgetConcurrencyManager(manager);
+    } catch {
+      // A manager that cannot be reached cannot matter to the next test
+    }
   }
 
   /**
