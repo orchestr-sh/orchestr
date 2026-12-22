@@ -18,6 +18,13 @@ describe('MySqlGrammar', () => {
     expect(grammar.usesLastInsertId()).toBe(true);
   });
 
+  it('refuses vector distance instead of emitting MySQL-incompatible SQL', () => {
+    expect(grammar.supportsVectorDistance()).toBe(false);
+    expect(() => grammar.compileVectorDistanceExpression('embedding')).toThrow(
+      /does not support vector distance queries/
+    );
+  });
+
   it('leaves insertGetId as a plain insert', () => {
     expect(grammar.compileInsertGetId(queryState(), { name: 'Ada' })).toBe('INSERT INTO `users` (`name`) VALUES (?)');
   });

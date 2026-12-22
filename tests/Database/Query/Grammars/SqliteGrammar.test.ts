@@ -132,3 +132,12 @@ describe('SqliteGrammar identifiers', () => {
     );
   });
 });
+
+describe('SqliteGrammar vector support', () => {
+  it('refuses vector distance instead of emitting SQL SQLite cannot run', () => {
+    expect(grammar.supportsVectorDistance()).toBe(false);
+    expect(() => grammar.compileVectorDistanceExpression('embedding')).toThrow(
+      /does not support vector distance queries/
+    );
+  });
+});

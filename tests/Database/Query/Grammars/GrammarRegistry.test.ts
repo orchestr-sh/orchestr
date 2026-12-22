@@ -9,6 +9,7 @@ import { describe, it, expect } from 'vitest';
 import type { DatabaseAdapter } from '@/Database/Contracts/DatabaseAdapter';
 import { Connection } from '@/Database/Connection';
 import {
+  MariaDbGrammar,
   MySqlGrammar,
   PostgresGrammar,
   QueryGrammar,
@@ -29,8 +30,15 @@ describe('grammarForDriver', () => {
     ['pgsql', PostgresGrammar],
     ['mysql', MySqlGrammar],
     ['mysql2', MySqlGrammar],
+    ['mariadb', MariaDbGrammar],
   ])('maps the %s driver onto its grammar', (driver, Grammar) => {
     expect(grammarForDriver(driver)).toBeInstanceOf(Grammar);
+  });
+
+  it('gives MariaDB vector distance and MySQL none', () => {
+    expect(grammarForDriver('mariadb').supportsVectorDistance()).toBe(true);
+    expect(grammarForDriver('mysql').supportsVectorDistance()).toBe(false);
+    expect(grammarForDriver('sqlite').supportsVectorDistance()).toBe(false);
   });
 
   it('is case insensitive about the configured driver', () => {

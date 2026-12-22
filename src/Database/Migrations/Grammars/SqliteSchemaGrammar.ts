@@ -80,6 +80,9 @@ export class SqliteSchemaGrammar extends SchemaGrammar {
       case 'binary':
         return 'BLOB';
       default:
+        // `vector` lands here on purpose: SQLite has no vector type to
+        // represent, so a vector schema fails with the driver-unsupported
+        // error instead of quietly storing embeddings as an untyped column.
         return this.unsupported(`the column type [${column.type}]`);
     }
   }

@@ -8,6 +8,7 @@
  * adding a schema grammar and a line here, never editing the schema builder.
  */
 
+import { MariaDbSchemaGrammar } from './MariaDbSchemaGrammar';
 import { MySqlSchemaGrammar } from './MySqlSchemaGrammar';
 import { PostgresSchemaGrammar } from './PostgresSchemaGrammar';
 import { SchemaGrammar } from './SchemaGrammar';
@@ -18,6 +19,7 @@ export type { SchemaConnection } from './SchemaGrammar';
 export { SqliteSchemaGrammar } from './SqliteSchemaGrammar';
 export { PostgresSchemaGrammar } from './PostgresSchemaGrammar';
 export { MySqlSchemaGrammar } from './MySqlSchemaGrammar';
+export { MariaDbSchemaGrammar } from './MariaDbSchemaGrammar';
 
 /**
  * Grammar per driver name, including the aliases `DrizzleAdapter` accepts.
@@ -31,7 +33,7 @@ const GRAMMARS: Record<string, new () => SchemaGrammar> = {
   pgsql: PostgresSchemaGrammar,
   mysql: MySqlSchemaGrammar,
   mysql2: MySqlSchemaGrammar,
-  mariadb: MySqlSchemaGrammar,
+  mariadb: MariaDbSchemaGrammar,
 };
 
 /**

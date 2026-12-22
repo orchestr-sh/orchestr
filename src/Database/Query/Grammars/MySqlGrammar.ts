@@ -1,7 +1,13 @@
 /**
  * MySQL Grammar
  *
- * Compiles query state for MySQL and MariaDB (the `mysql` / `mysql2` driver).
+ * Compiles query state for MySQL (the `mysql` / `mysql2` driver). MariaDB gets
+ * the `MariaDbGrammar` subclass.
+ *
+ * Vector distance stays unsupported here: MySQL has no cosine-distance operator
+ * and its `DISTANCE()` function only arrived in 9.0, which this grammar cannot
+ * detect per server, so every vector query method fails on the grammar's
+ * capability flag rather than emitting SQL an older MySQL would reject.
  */
 
 import { QueryGrammar } from './QueryGrammar';

@@ -14,7 +14,7 @@ import { pluralize, snakeCase } from './Naming';
 export interface IndexDefinition {
   columns: string[];
   name?: string;
-  type: 'index' | 'unique' | 'primary';
+  type: 'index' | 'unique' | 'primary' | 'vector';
 }
 
 /**
@@ -33,6 +33,7 @@ export interface BlueprintCommand {
     | 'dropUnique'
     | 'dropPrimary'
     | 'dropForeign'
+    | 'dropVectorIndex'
     | 'renameColumn'
     | 'renameIndex'
     | 'change';
@@ -381,6 +382,32 @@ export class Blueprint implements IBlueprint {
   }
 
   /**
+   * Add a vector column
+   *
+   * pgvector and MariaDB need the dimension count to size the column; leaving it
+   * out declares the unbounded vector form where the dialect allows one.
+   */
+  vector(column: string, dimensions?: number): ColumnDefinition {
+    const col = this.registerColumn(new ColumnDefinition(column, 'vector'));
+
+    if (dimensions !== undefined) {
+      col.dimensions = dimensions;
+    }
+
+    return col;
+  }
+
+  /**
+   * Add a vector index
+   *
+   * The grammar decides the access method: pgvector compiles an HNSW index with
+   * its cosine operator class, MariaDB its own `DISTANCE=cosine` variant.
+   */
+  vectorIndex(column: string | string[], name?: string): void {
+    this.addIndex(this.toArray(column), 'vector', name);
+  }
+
+  /**
    * Add a foreign key
    */
   foreign(columns: string | string[], indexName?: string): ForeignKeyDefinition {
@@ -445,6 +472,16 @@ export class Blueprint implements IBlueprint {
   }
 
   /**
+   * Drop a vector index
+   *
+   * Accepts the index name, or the columns it covers, in which case the grammar
+   * derives the name `vectorIndex()` would have generated.
+   */
+  dropVectorIndex(columns: string | string[]): void {
+    this.commands.push(this.keyCommand('dropVectorIndex', columns));
+  }
+
+  /**
    * Rename an index
    */
   renameIndex(from: string | string[], to: string): void {
@@ -489,7 +526,10 @@ export class Blueprint implements IBlueprint {
    * A command that targets a named key, or the key a column list would have
    * generated.
    */
-  protected keyCommand(type: 'dropIndex' | 'dropUnique' | 'dropForeign', columns: string | string[]): BlueprintCommand {
+  protected keyCommand(
+    type: 'dropIndex' | 'dropUnique' | 'dropForeign' | 'dropVectorIndex',
+    columns: string | string[]
+  ): BlueprintCommand {
     return Array.isArray(columns) ? { type, columns } : { type, name: columns };
   }
 

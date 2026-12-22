@@ -1095,8 +1095,12 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
       orders = [{ column: keyColumn, direction: 'asc' }];
     }
 
+    // The cursor keys its comparisons on column names, which an expression
+    // ordering - a vector distance, say - does not have.
+    const named = this.requireNamedOrders(orders);
+
     const index: Record<string, CursorDirection> = {};
-    for (const order of orders) {
+    for (const order of named) {
       index[order.column] = order.direction === 'desc' ? 'desc' : 'asc';
     }
 
@@ -1104,7 +1108,7 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
       // Scopes land before the cursor comparison, the way Eloquent's globals
       // frame the query before pagination constraints are added
       query.applyScopes();
-      this.constrainByCursor(query, decoded, orders);
+      this.constrainByCursor(query, decoded, named);
     }
 
     const back = decoded !== null && decoded.isBackward();
@@ -1112,7 +1116,7 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
     // The walk direction decides the ORDER BY: backwards pages fetch in the
     // reverse order and flip the result back for display
     query.reorder();
-    for (const order of orders) {
+    for (const order of named) {
       query.orderBy(order.column, back ? this.oppositeDirection(order.direction) : order.direction);
     }
 
@@ -1141,6 +1145,23 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
   }
 
   /**
+   * The order columns a cursor can key on: a distance expression has no name to
+   * look up in the encoded point, so it fails here rather than silently paging
+   * from a key that does not exist.
+   */
+  protected requireNamedOrders(orders: OrderByClause[]): Array<{ column: string; direction: OrderDirection }> {
+    return orders.map((order) => {
+      if (typeof order.column !== 'string') {
+        throw new Error(
+          'Cursor pagination can only key on named columns; expression orderings such as vector distance are not supported.'
+        );
+      }
+
+      return { column: order.column, direction: order.direction };
+    });
+  }
+
+  /**
    * Keep only the rows after (or before) the point a cursor encodes
    *
    * Each ordered column adds one OR-group: the rows that tie on every
@@ -1148,7 +1169,11 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
    * The whole condition goes in as one raw clause because the groups nest
    * with OR inside a single AND to the query's other wheres.
    */
-  protected constrainByCursor(query: EnsembleBuilder<any>, cursor: Cursor, orders: OrderByClause[]): void {
+  protected constrainByCursor(
+    query: EnsembleBuilder<any>,
+    cursor: Cursor,
+    orders: Array<{ column: string; direction: OrderDirection }>
+  ): void {
     const groups: string[] = [];
     const bindings: any[] = [];
 

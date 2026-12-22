@@ -55,6 +55,7 @@ const KNOWN_COLUMN_TYPES = new Set([
   'tinyInteger',
   'ulid',
   'uuid',
+  'vector',
 ]);
 
 export abstract class SchemaGrammar extends QueryGrammar {
@@ -244,6 +245,25 @@ export abstract class SchemaGrammar extends QueryGrammar {
     return column.length ? `VARCHAR(${this.integer(column.length, 'length')})` : 'VARCHAR(255)';
   }
 
+  /**
+   * A `VECTOR(n)` spelling shared by the dialects whose vector type is sized by
+   * its component count; an unsized declaration keeps the bare type, which
+   * pgvector has accepted since 0.7.
+   */
+  protected vectorType(column: ColumnDefinition): string {
+    if (column.dimensions === undefined) {
+      return 'VECTOR';
+    }
+
+    const dimensions = this.integer(column.dimensions, 'dimensions');
+
+    if (dimensions < 1) {
+      throw new Error(`Invalid dimensions value [${column.dimensions}]: a vector column needs at least one dimension.`);
+    }
+
+    return `VECTOR(${dimensions})`;
+  }
+
   // -------------------------------------------------------------------------
   // Default values
   // -------------------------------------------------------------------------
@@ -306,13 +326,15 @@ export abstract class SchemaGrammar extends QueryGrammar {
 
   /**
    * Compile the standalone index statements for a blueprint. Primary keys are
-   * part of the table definition and unique/index keys become their own
-   * statements.
+   * part of the table definition, unique/plain indexes and vector indexes each
+   * get their own statement through the compiler their type names.
    */
   protected compileIndexes(blueprint: Blueprint): string[] {
     return blueprint.indexes
       .filter((index) => index.type !== 'primary')
-      .map((index) => this.compileIndex(blueprint, index));
+      .map((index) =>
+        index.type === 'vector' ? this.compileVectorIndex(blueprint, index) : this.compileIndex(blueprint, index)
+      );
   }
 
   /**
@@ -323,6 +345,18 @@ export abstract class SchemaGrammar extends QueryGrammar {
     const name = index.name || this.createIndexName(blueprint.table, index.columns, index.type);
 
     return `${keyword} ${this.wrap(name)} ON ${this.wrapTable(blueprint.table)} (${this.columnize(index.columns)})`;
+  }
+
+  /**
+   * Compile a vector index statement.
+   *
+   * Vector indexes are access-method specific (HNSW with an operator class on
+   * pgvector, `DISTANCE=cosine` on MariaDB), so only the grammars that have one
+   * say so; the rest fail rather than emitting a plain index that cannot answer
+   * a distance query or SQL the server would reject.
+   */
+  compileVectorIndex(blueprint: Blueprint, index: IndexDefinition): string {
+    return this.unsupported('vector indexes');
   }
 
   /**
@@ -411,10 +445,11 @@ export abstract class SchemaGrammar extends QueryGrammar {
 
   /**
    * Default index name for a set of columns, matching the convention Laravel
-   * uses: `<table>_<columns>_index` / `_unique`.
+   * uses: `<table>_<columns>_index` / `_unique`, with vector indexes keeping
+   * their own `_vector_index` suffix so the two kinds never collide.
    */
   createIndexName(tableName: string, columns: string[], type: string): string {
-    const suffix = type === 'unique' ? 'unique' : 'index';
+    const suffix = type === 'unique' ? 'unique' : type === 'vector' ? 'vector_index' : 'index';
 
     return `${tableName}_${columns.join('_')}_${suffix}`;
   }
@@ -467,6 +502,8 @@ export abstract class SchemaGrammar extends QueryGrammar {
         return this.compileDropPrimary(blueprint);
       case 'dropForeign':
         return this.compileDropForeign(blueprint, this.keyName(blueprint, command, 'foreign'));
+      case 'dropVectorIndex':
+        return this.compileDropIndex(blueprint, this.keyName(blueprint, command, 'vector'));
       case 'renameColumn':
         return this.compileRenameColumn(blueprint, command.from ?? '', command.to ?? '');
       case 'renameIndex':
@@ -482,7 +519,11 @@ export abstract class SchemaGrammar extends QueryGrammar {
    * The name a key command refers to: the name the caller gave, or the name
    * this grammar would have generated for the columns it covers.
    */
-  protected keyName(blueprint: Blueprint, command: BlueprintCommand, kind: 'index' | 'unique' | 'foreign'): string {
+  protected keyName(
+    blueprint: Blueprint,
+    command: BlueprintCommand,
+    kind: 'index' | 'unique' | 'foreign' | 'vector'
+  ): string {
     if (command.name) {
       return command.name;
     }
@@ -644,6 +685,21 @@ export abstract class SchemaGrammar extends QueryGrammar {
    */
   compileEnableForeignKeyConstraints(): string {
     return '';
+  }
+
+  // -------------------------------------------------------------------------
+  // Extensions
+  // -------------------------------------------------------------------------
+
+  /**
+   * The statement that installs an extension if it is missing.
+   *
+   * Extensions are a PostgreSQL mechanism; the other supported drivers have
+   * nothing to install, so asking them fails with the message Laravel gives
+   * instead of running SQL that cannot exist.
+   */
+  compileCreateExtension(name: string, schema?: string): string {
+    throw new Error('Extensions are only supported by Postgres.');
   }
 
   // -------------------------------------------------------------------------

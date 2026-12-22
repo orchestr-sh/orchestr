@@ -5,7 +5,7 @@
  * drivers).
  */
 
-import type { Blueprint } from '../Blueprint';
+import type { Blueprint, IndexDefinition } from '../Blueprint';
 import type { ColumnDefinition } from '../ColumnDefinition';
 import { SchemaGrammar } from './SchemaGrammar';
 
@@ -69,6 +69,8 @@ export class PostgresSchemaGrammar extends SchemaGrammar {
         return 'JSONB';
       case 'binary':
         return 'BYTEA';
+      case 'vector':
+        return this.vectorType(column);
       case 'enum':
         // A real PostgreSQL enum is a type of its own and has to be created
         // separately, so a plain varchar keeps migrations single-statement.
@@ -92,6 +94,26 @@ export class PostgresSchemaGrammar extends SchemaGrammar {
    */
   protected compileDropPrimary(blueprint: Blueprint): string[] {
     return [`ALTER TABLE ${this.wrapTable(blueprint.table)} DROP CONSTRAINT ${this.wrap(`${blueprint.table}_pkey`)}`];
+  }
+
+  /**
+   * pgvector's ANN access method: an HNSW index over the cosine distance
+   * operator class, which is the operator `<=>` query expressions compile to.
+   */
+  compileVectorIndex(blueprint: Blueprint, index: IndexDefinition): string {
+    const name = index.name || this.createIndexName(blueprint.table, index.columns, 'vector');
+    const columns = index.columns.map((column) => `${this.wrap(column)} vector_cosine_ops`).join(', ');
+
+    return `CREATE INDEX ${this.wrap(name)} ON ${this.wrapTable(blueprint.table)} USING HNSW (${columns})`;
+  }
+
+  /**
+   * pgvector is a real extension, so this is where the vector type and the
+   * `<=>` operator come from. An existing install is left alone, making the
+   * call safe to run in every migration.
+   */
+  compileCreateExtension(name: string, schema?: string): string {
+    return `CREATE EXTENSION IF NOT EXISTS ${this.wrap(name)}${schema ? ` SCHEMA ${this.wrap(schema)}` : ''}`;
   }
 
   /**

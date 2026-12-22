@@ -203,3 +203,33 @@ describe('MySqlSchemaGrammar capabilities', () => {
     expect(grammar.supportsSchemaTransactions()).toBe(false);
   });
 });
+
+describe('MySqlSchemaGrammar vectors', () => {
+  it('creates vector columns sized by their dimension count', () => {
+    expect(
+      grammar.compileCreate(
+        createBlueprint('posts', (table) => {
+          table.id();
+          table.vector('embedding', 1536);
+        })
+      )
+    ).toEqual([
+      'CREATE TABLE `posts` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `embedding` VECTOR(1536) NOT NULL, PRIMARY KEY (`id`))',
+    ]);
+  });
+
+  it('refuses vector indexes instead of emitting a plain index that cannot serve distance', () => {
+    expect(() =>
+      grammar.compileCreate(
+        createBlueprint('posts', (table) => {
+          table.vector('embedding', 1536);
+          table.vectorIndex('embedding');
+        })
+      )
+    ).toThrow(/does not support vector indexes/);
+  });
+
+  it('has no extension mechanism to install pgvector with', () => {
+    expect(() => grammar.compileCreateExtension('vector')).toThrow(/Extensions are only supported by Postgres/);
+  });
+});

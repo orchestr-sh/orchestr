@@ -25,6 +25,21 @@ export type OrderDirection = 'asc' | 'desc';
 
 export type JoinType = 'inner' | 'left' | 'right' | 'cross';
 
+/**
+ * Anything with a `toArray()` list: the framework's Collection extends Array,
+ * but plain array-like value objects are accepted too.
+ */
+export interface Arrayable<T> {
+  toArray(): T[];
+}
+
+/**
+ * What the vector query methods accept as a vector: an array (or Collection) of
+ * numbers, or a string prompt to be embedded through the bound
+ * `EmbeddingResolver` contract.
+ */
+export type VectorInput = string | number[] | Arrayable<number>;
+
 export interface WhereClause {
   /**
    * The column the operator is applied to. A `whereRaw()` clause stores the
@@ -51,7 +66,11 @@ export interface JoinClause {
 }
 
 export interface OrderByClause {
-  column: string;
+  /**
+   * The column to sort by. `orderByVectorDistance()` stores the compiled
+   * distance expression here, so a grammar-emit value - never caller SQL.
+   */
+  column: string | Expression;
   direction: OrderDirection;
 }
 
@@ -81,6 +100,11 @@ export interface QueryBuilderInterface<T = any> {
    * Add a raw select expression
    */
   selectRaw(sql: string, bindings?: any[]): this;
+
+  /**
+   * Select a column's cosine distance to a vector under an alias
+   */
+  selectVectorDistance(column: string, vector: VectorInput, as?: string): this;
 
   /**
    * Force the query to only return distinct results
@@ -135,7 +159,24 @@ export interface QueryBuilderInterface<T = any> {
   /**
    * Add a raw where clause
    */
-  whereRaw(sql: string, bindings?: any[]): this;
+  whereRaw(sql: string, bindings?: any[], boolean?: 'and' | 'or'): this;
+
+  /**
+   * Keep rows whose vector column is at least `minSimilarity` similar to the
+   * given vector, ordered nearest-first unless `order` is false
+   */
+  whereVectorSimilarTo(column: string, vector: VectorInput, minSimilarity?: number, order?: boolean): this;
+
+  /**
+   * Keep rows whose vector column is closer to the given vector than
+   * `maxDistance`
+   */
+  whereVectorDistanceLessThan(column: string, vector: VectorInput, maxDistance: number, boolean?: 'and' | 'or'): this;
+
+  /**
+   * Add an "or where" vector distance clause
+   */
+  orWhereVectorDistanceLessThan(column: string, vector: VectorInput, maxDistance: number): this;
 
   /**
    * Add a where clause that compares two columns
@@ -186,6 +227,11 @@ export interface QueryBuilderInterface<T = any> {
    * Add an order by clause
    */
   orderBy(column: string, direction?: OrderDirection): this;
+
+  /**
+   * Order rows by their vector column's distance to the given vector
+   */
+  orderByVectorDistance(column: string, vector: VectorInput): this;
 
   /**
    * Order by latest (descending created_at)

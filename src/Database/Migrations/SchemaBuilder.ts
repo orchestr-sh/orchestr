@@ -110,6 +110,17 @@ export class SchemaBuilder implements Schema {
   }
 
   /**
+   * Install the pgvector extension if it is missing, the prerequisite for
+   * `vector` columns and the distance operators the query builder compiles.
+   *
+   * Drivers without an extension mechanism fail with a clear error here rather
+   * than pretending the setup succeeded.
+   */
+  async ensureVectorExtensionExists(schema?: string): Promise<void> {
+    await this.connection.query(this.grammar.compileCreateExtension('vector', schema));
+  }
+
+  /**
    * Run a callback with foreign key enforcement switched off, restoring it
    * afterwards even when the callback throws.
    */
