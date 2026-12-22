@@ -88,6 +88,8 @@ export class MySqlSchemaGrammar extends SchemaGrammar {
         return 'JSON';
       case 'binary':
         return 'BLOB';
+      case 'vector':
+        return this.vectorType(column);
       case 'enum':
         return this.enumType(column);
       default:

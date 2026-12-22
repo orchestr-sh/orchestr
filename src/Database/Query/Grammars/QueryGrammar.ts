@@ -106,6 +106,27 @@ export abstract class QueryGrammar {
   }
 
   /**
+   * Whether the dialect can compare a column against a bound vector. Only
+   * grammars with a real cosine-distance operator or function say yes; the
+   * vector query methods then fail on every other driver before they can emit
+   * SQL the server would reject.
+   */
+  supportsVectorDistance(): boolean {
+    return false;
+  }
+
+  /**
+   * The SQL fragment comparing a column against a bound vector: distance
+   * semantics, with exactly one `?` placeholder for the vector parameter.
+   *
+   * Supported dialects override this with their distance operator or function;
+   * the base refuses rather than producing a statement that cannot run.
+   */
+  compileVectorDistanceExpression(column: string | Expression): string {
+    throw new Error('This database engine does not support vector distance queries.');
+  }
+
+  /**
    * The column that carries a generated key for `insertGetId()`: the sequence
    * argument first, then a configured `returning()` column, then `id`.
    */

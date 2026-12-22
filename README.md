@@ -941,9 +941,52 @@ switch (PostgreSQL) simply run the statements, which is why a PostgreSQL
 Every dialect decision - column types, auto-increment syntax, default literals,
 identifier quoting, index and foreign key placement, and the catalog queries
 behind `hasTable()`/`hasColumn()` - lives in a schema grammar
-(`SqliteSchemaGrammar`, `PostgresSchemaGrammar`, `MySqlSchemaGrammar`), resolved
-from the connection's configured driver. Adding a driver means adding a grammar,
-not editing the builder.
+(`SqliteSchemaGrammar`, `PostgresSchemaGrammar`, `MySqlSchemaGrammar`,
+`MariaDbSchemaGrammar`), resolved from the connection's configured driver.
+Adding a driver means adding a grammar, not editing the builder.
+
+### Vector Similarity Search
+
+pgvector-style search mirrors Laravel 13's vector surface. On the schema side,
+PostgreSQL installs the extension and declares sized vector columns with an HNSW
+index; MariaDB gets its own `VECTOR INDEX ... DISTANCE=cosine` form:
+
+```typescript
+await schema.ensureVectorExtensionExists(); // PostgreSQL only; fails clearly elsewhere
+
+await schema.create('posts', (table) => {
+  table.id();
+  table.string('title');
+  table.vector('embedding', 1536);
+  table.vectorIndex('embedding');
+});
+```
+
+On the query side, vectors are numbers (arrays or collections) and always bind
+as parameters - never interpolated:
+
+```typescript
+const similar = await DB.table('posts')
+  .whereVectorSimilarTo('embedding', [0.1, 0.2, 0.3], 0.8) // filter + nearest-first
+  .selectVectorDistance('embedding', [0.1, 0.2, 0.3], 'distance')
+  .get();
+
+await DB.table('posts').whereVectorDistanceLessThan('embedding', vector, 0.25).get();
+await DB.table('posts').orWhereVectorDistanceLessThan('embedding', vector, 0.25).get();
+await DB.table('posts').orderByVectorDistance('embedding', vector).get();
+```
+
+`PostgresGrammar` compiles the cosine-distance operator (`<=>`) and
+`MariaDbGrammar` compiles `vec_distance_cosine()`; every other driver throws
+before it can emit invalid SQL.
+
+A string instead of a vector is embedded through the container's
+`EmbeddingResolver` contract (`app.singleton('embeddings', () => new MyResolver())`
+returning `number[]` or a promise of one). The framework ships no AI provider:
+with nothing bound, string vectors fail with a message that says what to bind.
+Async resolvers settle when the query executes - or ahead of time via
+`await builder.resolveVectors()`, after which `getBindings()` reflects the
+materialised vectors.
 
 ## Seeders
 
@@ -3645,6 +3688,11 @@ user.toObject()           // Convert to plain object
 .whereExists(subQuery)                 // Correlated sub-select
 .whereNotExists(subQuery)
 .orWhereExists(subQuery)
+.whereVectorSimilarTo(column, vector, minSimilarity, order) // Cosine similarity search
+.whereVectorDistanceLessThan(column, vector, maxDistance)   // ...by distance bound
+.orWhereVectorDistanceLessThan(column, vector, maxDistance)
+.selectVectorDistance(column, vector, as)                   // Distance as a column
+.orderByVectorDistance(column, vector)                      // Nearest rows first
 .orderBy(column, direction)
 .limit(number)
 .offset(number)
@@ -3689,6 +3737,7 @@ schema.hasColumn(table, column)     // Check if column exists
 schema.disableForeignKeyConstraints() // Switch constraint checking off
 schema.enableForeignKeyConstraints()  // ...and back on
 schema.withoutForeignKeyConstraints(callback) // Run a callback with them off
+schema.ensureVectorExtensionExists(schema)    // Install pgvector (PostgreSQL only)
 ```
 
 ### Blueprint Column Types
@@ -3721,6 +3770,7 @@ table.binary(column)                // BINARY
 table.rememberToken()               // remember_token VARCHAR(100)
 table.softDeletes(column)           // deleted_at timestamp
 table.ulid(column)                  // 26 character identifier
+table.vector(column, dimensions)    // VECTOR column (pgvector / MariaDB)
 table.foreignId(column)             // unsigned big integer, for constrained()
 table.foreignIdFor(model, column)   // foreign key column derived from a model
 table.morphs(name)                  // <name>_type + <name>_id
@@ -3732,6 +3782,7 @@ table.nullableMorphs(name)          // the pair, nullable
 ```typescript
 table.index(columns, indexName)     // Add an index
 table.unique(columns, indexName)    // Add a unique index
+table.vectorIndex(column, indexName) // Add a cosine vector index
 table.primary(columns)              // Add a composite primary key
 table.foreign(columns, name)        // Add a foreign key constraint
 table.dropColumn(column)            // Drop column(s)
@@ -3739,6 +3790,7 @@ table.dropTimestamps(column)        // Drop created_at / updated_at
 table.dropSoftDeletes(column)       // Drop deleted_at
 table.dropIndex(columns)            // Drop an index by name or columns
 table.dropUnique(columns)           // Drop a unique index
+table.dropVectorIndex(columns)      // Drop a vector index
 table.dropForeign(columns)          // Drop a foreign key
 table.dropPrimary()                 // Drop the primary key
 table.renameIndex(from, to)         // Rename an index

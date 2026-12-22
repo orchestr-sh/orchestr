@@ -12,9 +12,12 @@
  */
 
 import { DatabaseAdapter } from '@/Database/Contracts/DatabaseAdapter';
+import { EMBEDDING_RESOLVER_BINDING, EmbeddingResolver } from '@/Database/Contracts/EmbeddingResolver';
 import {
+  Arrayable,
   QueryBuilderInterface,
   SubSelect,
+  VectorInput,
   WhereOperator,
   OrderDirection,
   JoinType,
@@ -23,6 +26,7 @@ import {
   JoinClause,
   OrderByClause,
 } from '@/Database/Contracts/QueryBuilderInterface';
+import { getGlobalApp } from '@/Support/helpers';
 import { Expression } from './Expression';
 import { isListOperator, QueryGrammar, type QueryState } from './Grammars';
 
@@ -37,6 +41,112 @@ export type BindingClause = 'select' | 'join' | 'where' | 'having' | 'order';
  * the compiled statement.
  */
 const BINDING_ORDER: BindingClause[] = ['select', 'join', 'where', 'having', 'order'];
+
+/**
+ * Validate a vector's components and hand back the single parameter the driver
+ * binds for it.
+ *
+ * Vectors travel as a JSON text parameter - pgvector and MariaDB both parse that
+ * form - so their contents are never interpolated into SQL. Every component must
+ * be a finite number: `NaN` or `Infinity` would poison the distance and a nested
+ * value would not be a vector at all, so malformed input fails here, before the
+ * query reaches the database.
+ */
+function vectorParameter(vector: unknown, label: string): string {
+  let components: unknown[];
+
+  if (Array.isArray(vector)) {
+    components = vector;
+  } else if (vector !== null && vector !== undefined && typeof (vector as Arrayable<number>).toArray === 'function') {
+    const converted = (vector as Arrayable<number>).toArray();
+
+    if (!Array.isArray(converted)) {
+      throw new Error(`Invalid ${label}: the collection did not return an array of numbers.`);
+    }
+
+    components = converted;
+  } else {
+    throw new Error(
+      `Invalid ${label}: expected a non-empty array or collection of finite numbers, ` +
+        `or a string prompt for the bound embedding resolver.`
+    );
+  }
+
+  if (components.length === 0) {
+    throw new Error(`Invalid ${label}: a vector must have at least one component.`);
+  }
+
+  components.forEach((component, index) => {
+    if (typeof component !== 'number' || !Number.isFinite(component)) {
+      throw new Error(`Invalid ${label}: component [${String(component)}] at index [${index}] is not a finite number.`);
+    }
+  });
+
+  return JSON.stringify(components);
+}
+
+/**
+ * One prompt waiting on the container's embedding resolver.
+ *
+ * A resolver may be asynchronous, and builder methods are not, so the clause is
+ * compiled with this placeholder standing in for the vector parameter. The
+ * placeholder is settled before the query reaches the driver; until then the
+ * bindings refuse to be read out.
+ */
+class PendingEmbedding {
+  /** The finished JSON parameter, once the resolver has resolved. */
+  value?: string;
+  /** The failure the resolver produced, kept so retries report it identically. */
+  error?: unknown;
+
+  private inflight?: Promise<void>;
+
+  constructor(
+    readonly text: string,
+    private readonly resolution: Promise<unknown>
+  ) {}
+
+  /**
+   * Await the resolver once and validate what it produced.
+   */
+  settle(): Promise<void> {
+    if (this.value !== undefined) {
+      return Promise.resolve();
+    }
+
+    if (this.error !== undefined) {
+      return Promise.reject(this.error);
+    }
+
+    this.inflight ??= this.run();
+
+    return this.inflight;
+  }
+
+  private async run(): Promise<void> {
+    try {
+      this.value = vectorParameter(await this.resolution, `embedding for prompt [${this.text}]`);
+    } catch (error) {
+      this.error = error instanceof Error ? error : new Error(String(error));
+
+      throw this.error;
+    }
+  }
+}
+
+/**
+ * The sentinel sitting in a binding group for a `PendingEmbedding`. Clones share
+ * the instance, so one resolver call settles every builder holding the clause.
+ */
+class PendingVectorBinding {
+  constructor(readonly pending: PendingEmbedding) {}
+}
+
+/**
+ * The payload a vector clause binds: the finished JSON parameter, or a sentinel
+ * waiting for a prompt to be embedded.
+ */
+type VectorBinding = string | PendingVectorBinding;
 
 export class Builder<T = any> implements QueryBuilderInterface<T> {
   protected _columns: (string | Expression)[] = ['*'];
@@ -96,6 +206,22 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   selectRaw(sql: string, bindings: any[] = []): this {
     this._columns.push(new Expression(sql));
     this.addBindings(bindings, 'select');
+    return this;
+  }
+
+  /**
+   * Select a column's distance to a vector as an extra column
+   *
+   * The alias defaults to `<column>_distance`, mirroring Laravel. The vector is
+   * bound as a parameter of the select clause, so its position in the flattened
+   * bindings matches the placeholder the expression puts in the statement.
+   */
+  selectVectorDistance(column: string, vector: VectorInput, as?: string): this {
+    const distance = this.vectorDistanceExpression(column);
+
+    this.addBindings([this.vectorBinding(column, vector)], 'select');
+    this._columns.push(new Expression(`${distance} as ${this.grammar.wrap(as ?? `${column}_distance`)}`));
+
     return this;
   }
 
@@ -188,17 +314,63 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   /**
    * Add a raw where clause
    */
-  whereRaw(sql: string, bindings: any[] = []): this {
+  whereRaw(sql: string, bindings: any[] = [], boolean: 'and' | 'or' = 'and'): this {
     this._wheres.push({
       column: new Expression(sql),
       operator: 'raw',
       value: null,
-      boolean: 'and',
+      boolean,
     });
 
     this.addBindings(bindings, 'where');
 
     return this;
+  }
+
+  /**
+   * Keep rows whose vector column is at least `minSimilarity` similar to the
+   * given vector, and order the result by distance unless `order` is false.
+   *
+   * Similarity is `1 - cosine distance`, so the filter is the same distance
+   * bound flipped: `distance <= 1 - minSimilarity`. The float subtraction is
+   * left exact (like Laravel's), and the vector is embedded once for both
+   * clauses it feeds.
+   */
+  whereVectorSimilarTo(column: string, vector: VectorInput, minSimilarity: number = 0.6, order: boolean = true): this {
+    const binding = this.vectorBinding(column, vector);
+    const maxDistance = 1 - this.finiteNumber(minSimilarity, 'min similarity');
+
+    this.addVectorDistanceWhere(column, binding, maxDistance);
+
+    if (order) {
+      this.addVectorDistanceOrder(column, binding);
+    }
+
+    return this;
+  }
+
+  /**
+   * Add a where clause keeping only rows closer to the vector than
+   * `maxDistance`
+   */
+  whereVectorDistanceLessThan(
+    column: string,
+    vector: VectorInput,
+    maxDistance: number,
+    boolean: 'and' | 'or' = 'and'
+  ): this {
+    return this.whereRaw(
+      `${this.vectorDistanceExpression(column)} <= ?`,
+      [this.vectorBinding(column, vector), this.finiteNumber(maxDistance, 'max distance')],
+      boolean
+    );
+  }
+
+  /**
+   * Add an "or where" vector distance clause
+   */
+  orWhereVectorDistanceLessThan(column: string, vector: VectorInput, maxDistance: number): this {
+    return this.whereVectorDistanceLessThan(column, vector, maxDistance, 'or');
   }
 
   /**
@@ -336,6 +508,20 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   }
 
   /**
+   * Order rows by their vector column's distance to the given vector, nearest
+   * first.
+   *
+   * The ordering is an expression, so the vector arrives through the order
+   * bindings rather than the statement text, exactly like every other bound
+   * clause.
+   */
+  orderByVectorDistance(column: string, vector: VectorInput): this {
+    this.addVectorDistanceOrder(column, this.vectorBinding(column, vector));
+
+    return this;
+  }
+
+  /**
    * Add a group by clause
    */
   groupBy(...columns: string[]): this {
@@ -426,6 +612,8 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
    * Get all records
    */
   async get(): Promise<T[]> {
+    await this.resolveVectors();
+
     const sql = this.toSql();
     const results = await this.adapter.select<T>(sql, this.getBindings());
     return results;
@@ -714,6 +902,8 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
       throw new Error('Cannot update without specifying a table');
     }
 
+    await this.resolveVectors();
+
     const sql = this.grammar.compileUpdate(this.toQueryState(), values);
     const bindings = [...Object.values(values), ...this.getBindingsFor(['where'])];
 
@@ -727,6 +917,8 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
     if (!this._table) {
       throw new Error('Cannot delete without specifying a table');
     }
+
+    await this.resolveVectors();
 
     const sql = this.grammar.compileDelete(this.toQueryState());
 
@@ -764,6 +956,8 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
     if (!this._table) {
       throw new Error('Cannot increment or decrement without specifying a table');
     }
+
+    await this.resolveVectors();
 
     const sql = this.grammar.compileIncrement(this.toQueryState(), column, extra, decrement);
     const bindings = [amount, ...Object.values(extra), ...this.getBindingsFor(['where'])];
@@ -803,6 +997,8 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
    * Get the bindings for the query, flattened in SQL clause order
    */
   getBindings(): any[] {
+    this.ensureVectorsResolved();
+
     return this.getBindingsFor(BINDING_ORDER);
   }
 
@@ -935,6 +1131,171 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   protected insertBindings(records: Record<string, any>[]): any[] {
     const columns = Object.keys(records[0]);
     return records.flatMap((record) => columns.map((column) => record[column]));
+  }
+
+  // -------------------------------------------------------------------------
+  // Vector internals
+  // -------------------------------------------------------------------------
+
+  /**
+   * Turn a vector input into the parameter its clause binds.
+   *
+   * The grammar is asked before anything else, so a prompt never spends an
+   * embedding call on a driver that will reject the query; number arrays and
+   * collections are validated straight away, and strings go through the bound
+   * `EmbeddingResolver`. A resolver that needs the event loop leaves a sentinel
+   * in the bindings until `resolveVectors()` settles it.
+   */
+  protected vectorBinding(column: string, vector: VectorInput): VectorBinding {
+    this.ensureVectorSupport();
+
+    if (typeof vector === 'string') {
+      return this.embedPrompt(vector);
+    }
+
+    return vectorParameter(vector, `vector for column [${column}]`);
+  }
+
+  /**
+   * The compiled `<column> distance ?` fragment, guarded so an unsupported
+   * driver fails before it could emit invalid SQL.
+   */
+  protected vectorDistanceExpression(column: string): string {
+    this.ensureVectorSupport();
+
+    return this.grammar.compileVectorDistanceExpression(column);
+  }
+
+  /**
+   * Fail unless the grammar can compare a column against a bound vector.
+   */
+  protected ensureVectorSupport(): void {
+    if (!this.grammar.supportsVectorDistance()) {
+      throw new Error('Vector distance queries are only supported by Postgres and MariaDB.');
+    }
+  }
+
+  /**
+   * Add a `distance <= ?` where clause for an already-prepared vector binding.
+   */
+  protected addVectorDistanceWhere(
+    column: string,
+    binding: VectorBinding,
+    maxDistance: number,
+    boolean: 'and' | 'or' = 'and'
+  ): this {
+    return this.whereRaw(`${this.vectorDistanceExpression(column)} <= ?`, [binding, maxDistance], boolean);
+  }
+
+  /**
+   * Add an ascending order-by for an already-prepared vector binding.
+   * `whereVectorSimilarTo()` runs both clauses off one embedding with these
+   * two helpers, which is why the binding is passed in rather than re-parsed.
+   */
+  protected addVectorDistanceOrder(column: string, binding: VectorBinding): void {
+    this.addBinding(binding, 'order');
+    this._orders.push({ column: new Expression(this.vectorDistanceExpression(column)), direction: 'asc' });
+  }
+
+  /**
+   * Validate a distance bound before it reaches the statement.
+   */
+  protected finiteNumber(value: number, label: string): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new Error(`Invalid ${label} value [${String(value)}]: expected a finite number.`);
+    }
+
+    return value;
+  }
+
+  /**
+   * Ask the container's embedding resolver for a prompt's vector.
+   *
+   * No bound resolver - or one that hands back something that is neither an
+   * array nor a promise - fails with a message that says what to bind, rather
+   * than pretending the framework can embed text itself.
+   */
+  protected embedPrompt(text: string): VectorBinding {
+    const app = getGlobalApp();
+    let resolver: EmbeddingResolver | undefined;
+
+    if (app && app.bound(EMBEDDING_RESOLVER_BINDING)) {
+      resolver = app.make<EmbeddingResolver>(EMBEDDING_RESOLVER_BINDING);
+    }
+
+    if (!resolver || typeof resolver.toEmbedding !== 'function') {
+      throw new Error(
+        `Cannot embed the prompt [${text}]: no embedding resolver is bound to the container. ` +
+          `Bind an EmbeddingResolver implementation (app.singleton('${EMBEDDING_RESOLVER_BINDING}', ` +
+          '() => new MyEmbeddingResolver())) or pass a numeric vector to the query method instead.'
+      );
+    }
+
+    const result = resolver.toEmbedding(text);
+    const resolution = result as unknown;
+
+    if (resolution !== null && typeof (resolution as { then?: unknown }).then === 'function') {
+      return new PendingVectorBinding(new PendingEmbedding(text, Promise.resolve(resolution as Promise<unknown>)));
+    }
+
+    return vectorParameter(result, `embedding for prompt [${text}]`);
+  }
+
+  /**
+   * Await any prompt embeddings the query is still waiting on and replace their
+   * sentinels in the bindings.
+   *
+   * Every execution path runs this first, so a sentinel can never reach the
+   * driver; calling it directly lets a caller inspect `getBindings()` without
+   * executing the query. One resolver call settles every clause sharing the
+   * prompt, including on builders cloned from this one.
+   */
+  async resolveVectors(): Promise<this> {
+    const pendings = new Set<PendingEmbedding>();
+
+    for (const clause of BINDING_ORDER) {
+      for (const binding of this._bindings[clause]) {
+        if (binding instanceof PendingVectorBinding) {
+          pendings.add(binding.pending);
+        }
+      }
+    }
+
+    if (pendings.size === 0) {
+      return this;
+    }
+
+    await Promise.all(Array.from(pendings, (pending) => pending.settle()));
+
+    for (const clause of BINDING_ORDER) {
+      const group = this._bindings[clause];
+
+      for (let index = 0; index < group.length; index += 1) {
+        const binding = group[index];
+
+        if (binding instanceof PendingVectorBinding) {
+          group[index] = binding.pending.value;
+        }
+      }
+    }
+
+    return this;
+  }
+
+  /**
+   * Refuse to hand out bindings while any vector clause still waits on its
+   * embedding: the flattened list is exactly what reaches the driver, so an
+   * unresolved sentinel must never appear in it.
+   */
+  protected ensureVectorsResolved(): void {
+    for (const clause of BINDING_ORDER) {
+      if (this._bindings[clause].some((binding) => binding instanceof PendingVectorBinding)) {
+        throw new Error(
+          'This query still has string-vector clauses waiting on the embedding resolver. ' +
+            'Await resolveVectors() - or run the query, which resolves them first - before reading bindings.'
+        );
+      }
+    }
   }
 
   /**

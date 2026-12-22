@@ -235,3 +235,83 @@ describe('PostgresSchemaGrammar capabilities', () => {
     expect(grammar.compileDropTableIfExists('users')).toBe('DROP TABLE IF EXISTS "users" CASCADE');
   });
 });
+
+describe('PostgresSchemaGrammar vectors', () => {
+  it('sizes vector columns and keeps the unbounded form bare', () => {
+    expect(
+      grammar.compileCreate(
+        createBlueprint('posts', (table) => {
+          table.id();
+          table.vector('embedding', 3);
+          table.vector('open_embedding').nullable();
+        })
+      )
+    ).toEqual([
+      'CREATE TABLE "posts" ("id" BIGSERIAL NOT NULL, "embedding" VECTOR(3) NOT NULL, "open_embedding" VECTOR, PRIMARY KEY ("id"))',
+    ]);
+  });
+
+  it('rejects a non-numeric dimension instead of interpolating it', () => {
+    expect(() =>
+      grammar.compileCreate(
+        createBlueprint('posts', (table) => {
+          table.vector('embedding', '3) ; DROP TABLE users; --' as any);
+        })
+      )
+    ).toThrow(/Invalid dimensions/);
+
+    expect(() =>
+      grammar.compileCreate(
+        createBlueprint('posts', (table) => {
+          table.vector('embedding', 0);
+        })
+      )
+    ).toThrow(/at least one dimension/);
+  });
+
+  it('creates an HNSW index over the cosine operator class', () => {
+    const statements = grammar.compileCreate(
+      createBlueprint('posts', (table) => {
+        table.id();
+        table.vector('embedding', 1536);
+        table.vectorIndex('embedding');
+        table.vectorIndex('embedding', 'posts_embedding_hnsw');
+      })
+    );
+
+    expect(statements).toEqual([
+      'CREATE TABLE "posts" ("id" BIGSERIAL NOT NULL, "embedding" VECTOR(1536) NOT NULL, PRIMARY KEY ("id"))',
+      'CREATE INDEX "posts_embedding_vector_index" ON "posts" USING HNSW ("embedding" vector_cosine_ops)',
+      'CREATE INDEX "posts_embedding_hnsw" ON "posts" USING HNSW ("embedding" vector_cosine_ops)',
+    ]);
+  });
+
+  it('drops vector indexes by columns or by name', () => {
+    expect(
+      grammar.compileAlter(
+        alterBlueprint('posts', (table) => {
+          table.dropVectorIndex(['embedding']);
+          table.dropVectorIndex('custom_vector_index');
+        })
+      )
+    ).toEqual(['DROP INDEX IF EXISTS "posts_embedding_vector_index"', 'DROP INDEX IF EXISTS "custom_vector_index"']);
+  });
+
+  it('refuses to drop a vector index without a name or columns', () => {
+    expect(() => grammar.compileAlter(alterBlueprint('posts', (table) => table.dropVectorIndex([])))).toThrow(
+      /without a key name or the columns/
+    );
+  });
+
+  it('installs pgvector with CREATE EXTENSION IF NOT EXISTS', () => {
+    expect(grammar.compileCreateExtension('vector')).toBe('CREATE EXTENSION IF NOT EXISTS "vector"');
+    expect(grammar.compileCreateExtension('vector', 'public')).toBe(
+      'CREATE EXTENSION IF NOT EXISTS "vector" SCHEMA "public"'
+    );
+  });
+
+  it('refuses unsafe extension and schema names instead of interpolating them', () => {
+    expect(() => grammar.compileCreateExtension('vector; DROP TABLE users--')).toThrow(/Unsupported identifier/);
+    expect(() => grammar.compileCreateExtension('vector', 'public"x')).toThrow(/Unsupported identifier/);
+  });
+});

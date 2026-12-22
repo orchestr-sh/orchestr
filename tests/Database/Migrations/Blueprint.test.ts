@@ -240,3 +240,39 @@ describe('Blueprint modifiers that describe table objects', () => {
     expect(users.commands).toEqual([{ type: 'change', definitions: [first, last] }]);
   });
 });
+
+describe('Blueprint vector declarations', () => {
+  it('records a vector column, sized or bare', () => {
+    const posts = blueprint('posts');
+    const sized = posts.vector('embedding', 1536);
+    posts.vector('open_embedding');
+
+    expect(posts.columns.map((column) => [column.name, column.type, column.dimensions])).toEqual([
+      ['embedding', 'vector', 1536],
+      ['open_embedding', 'vector', undefined],
+    ]);
+    expect(sized.getBlueprint()).toBe(posts);
+  });
+
+  it('registers a vector index, named or left to the grammar', () => {
+    const posts = blueprint('posts');
+    posts.vectorIndex('embedding');
+    posts.vectorIndex('embedding', 'posts_embedding_hnsw');
+
+    expect(posts.indexes).toEqual([
+      { columns: ['embedding'], name: undefined, type: 'vector' },
+      { columns: ['embedding'], name: 'posts_embedding_hnsw', type: 'vector' },
+    ]);
+  });
+
+  it('names a dropped vector index by columns or keeps the given name', () => {
+    const posts = blueprint('posts');
+    posts.dropVectorIndex(['embedding']);
+    posts.dropVectorIndex('custom_vector_index');
+
+    expect(posts.commands).toEqual([
+      { type: 'dropVectorIndex', columns: ['embedding'] },
+      { type: 'dropVectorIndex', name: 'custom_vector_index' },
+    ]);
+  });
+});

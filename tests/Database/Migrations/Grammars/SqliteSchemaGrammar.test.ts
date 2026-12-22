@@ -385,3 +385,24 @@ describe('SqliteSchemaGrammar capabilities', () => {
     expect(grammar.compileRenameTable('users', 'accounts')).toBe('ALTER TABLE "users" RENAME TO "accounts"');
   });
 });
+
+describe('SqliteSchemaGrammar vectors', () => {
+  it('fails deterministically on vector columns: SQLite has no vector type', () => {
+    expect(() =>
+      grammar.compileCreate(
+        createBlueprint('posts', (table) => {
+          table.vector('embedding', 3);
+        })
+      )
+    ).toThrow(/does not support the column type \[vector\]/);
+  });
+
+  it('fails deterministically on vector indexes and extension setup', () => {
+    const blueprint = new Blueprint('posts');
+    blueprint.vectorIndex('embedding');
+
+    expect(() => grammar.compileAlter(blueprint)).toThrow(/does not support vector indexes/);
+
+    expect(() => grammar.compileCreateExtension('vector')).toThrow(/Extensions are only supported by Postgres/);
+  });
+});

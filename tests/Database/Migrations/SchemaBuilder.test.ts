@@ -12,6 +12,7 @@ import { describe, it, expect } from 'vitest';
 import type { DatabaseAdapter } from '@/Database/Contracts/DatabaseAdapter';
 import { Connection } from '@/Database/Connection';
 import {
+  MariaDbSchemaGrammar,
   MySqlSchemaGrammar,
   PostgresSchemaGrammar,
   SchemaGrammar,
@@ -42,7 +43,7 @@ describe('schemaGrammarForDriver', () => {
     ['postgres', PostgresSchemaGrammar],
     ['postgresql', PostgresSchemaGrammar],
     ['mysql', MySqlSchemaGrammar],
-    ['mariadb', MySqlSchemaGrammar],
+    ['mariadb', MariaDbSchemaGrammar],
   ])('maps the %s driver onto its schema grammar', (driver, Grammar) => {
     expect(schemaGrammarForDriver(driver)).toBeInstanceOf(Grammar);
   });
@@ -267,6 +268,57 @@ describe('SchemaBuilder (sqlite, compiled statements)', () => {
       'ALTER TABLE "users" RENAME TO "accounts"',
       'DROP TABLE "accounts"',
       'DROP TABLE IF EXISTS "accounts"',
+    ]);
+  });
+});
+
+describe('SchemaBuilder vectors', () => {
+  it('creates the table, the vector column and its index in order on Postgres', async () => {
+    const { schema, sqls } = schemaFor('postgres');
+
+    await schema.create('posts', (table) => {
+      table.id();
+      table.vector('embedding', 3);
+      table.vectorIndex('embedding');
+    });
+
+    expect(sqls()).toEqual([
+      'CREATE TABLE "posts" ("id" BIGSERIAL NOT NULL, "embedding" VECTOR(3) NOT NULL, PRIMARY KEY ("id"))',
+      'CREATE INDEX "posts_embedding_vector_index" ON "posts" USING HNSW ("embedding" vector_cosine_ops)',
+    ]);
+  });
+
+  it('installs the vector extension through the Postgres grammar', async () => {
+    const { schema, sqls } = schemaFor('postgres');
+
+    await schema.ensureVectorExtensionExists();
+    await schema.ensureVectorExtensionExists('extensions');
+
+    expect(sqls()).toEqual([
+      'CREATE EXTENSION IF NOT EXISTS "vector"',
+      'CREATE EXTENSION IF NOT EXISTS "vector" SCHEMA "extensions"',
+    ]);
+  });
+
+  it('fails clearly when asked to install an extension on SQLite', async () => {
+    const { schema, adapter } = schemaFor('sqlite');
+
+    await expect(schema.ensureVectorExtensionExists()).rejects.toThrow(/Extensions are only supported by Postgres/);
+    expect(adapter.query).not.toHaveBeenCalled();
+  });
+
+  it('runs MariaDB vector index statements through the shared connection', async () => {
+    const { schema, sqls } = schemaFor('mariadb');
+
+    await schema.table('posts', (table) => {
+      table.vectorIndex('embedding');
+      table.dropVectorIndex(['embedding']);
+    });
+
+    // Commands run before index declarations, so the drop lands first.
+    expect(sqls()).toEqual([
+      'ALTER TABLE `posts` DROP INDEX `posts_embedding_vector_index`',
+      'ALTER TABLE `posts` ADD VECTOR INDEX `posts_embedding_vector_index` (`embedding`) M=6 DISTANCE=cosine',
     ]);
   });
 });

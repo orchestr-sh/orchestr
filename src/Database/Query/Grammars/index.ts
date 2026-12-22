@@ -8,6 +8,7 @@
  * never editing the query builder.
  */
 
+import { MariaDbGrammar } from './MariaDbGrammar';
 import { MySqlGrammar } from './MySqlGrammar';
 import { PostgresGrammar } from './PostgresGrammar';
 import { QueryGrammar } from './QueryGrammar';
@@ -18,6 +19,7 @@ export type { QueryState } from './QueryGrammar';
 export { SqliteGrammar } from './SqliteGrammar';
 export { PostgresGrammar } from './PostgresGrammar';
 export { MySqlGrammar, quoteMySqlLiteral } from './MySqlGrammar';
+export { MariaDbGrammar } from './MariaDbGrammar';
 
 /**
  * Grammar per driver name, including the aliases `DrizzleAdapter` accepts.
@@ -31,7 +33,7 @@ const GRAMMARS: Record<string, new () => QueryGrammar> = {
   pgsql: PostgresGrammar,
   mysql: MySqlGrammar,
   mysql2: MySqlGrammar,
-  mariadb: MySqlGrammar,
+  mariadb: MariaDbGrammar,
 };
 
 /**

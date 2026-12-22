@@ -21,6 +21,18 @@ describe('PostgresGrammar', () => {
     expect(grammar.usesLastInsertId()).toBe(false);
   });
 
+  it('compiles pgvector cosine distance against a bound vector', () => {
+    expect(grammar.supportsVectorDistance()).toBe(true);
+    expect(grammar.compileVectorDistanceExpression('embedding')).toBe('("embedding" <=> ?)');
+    expect(grammar.compileVectorDistanceExpression('users.embedding')).toBe('("users"."embedding" <=> ?)');
+  });
+
+  it('refuses to interpolate an unsafe column into the distance operator', () => {
+    expect(() => grammar.compileVectorDistanceExpression('embedding; DROP TABLE users --')).toThrow(
+      /Unsupported identifier/
+    );
+  });
+
   it('asks for the key column with RETURNING on insertGetId', () => {
     expect(grammar.compileInsertGetId(queryState(), { name: 'Ada' })).toBe(
       'INSERT INTO "users" ("name") VALUES (?) RETURNING "id"'

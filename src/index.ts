@@ -289,6 +289,7 @@ export {
   SqliteGrammar,
   PostgresGrammar,
   MySqlGrammar,
+  MariaDbGrammar,
   grammarForDriver,
 } from './Database/Query/Grammars';
 export { DrizzleAdapter } from './Database/Adapters/DrizzleAdapter';
@@ -542,6 +543,7 @@ export {
   SqliteSchemaGrammar,
   PostgresSchemaGrammar,
   MySqlSchemaGrammar,
+  MariaDbSchemaGrammar,
   schemaGrammarForDriver,
 } from './Database/Migrations/Grammars';
 export { ForeignIdColumnDefinition as ForeignIdColumnDefinitionBuilder } from './Database/Migrations/ForeignIdColumnDefinition';
@@ -696,11 +698,15 @@ export { MakeClassCommand } from './Console/Commands/MakeClassCommand';
 
 // Database Types
 export type { DatabaseAdapter, DatabaseConfig, QueryResult } from './Database/Contracts/DatabaseAdapter';
+export type { EmbeddingResolver } from './Database/Contracts/EmbeddingResolver';
+export { EMBEDDING_RESOLVER_BINDING } from './Database/Contracts/EmbeddingResolver';
 export type {
   QueryBuilderInterface,
   WhereOperator,
   OrderDirection,
   JoinType,
+  VectorInput,
+  Arrayable,
   WhereClause,
   JoinClause,
   OrderByClause,

@@ -26,6 +26,11 @@ export class ColumnDefinition implements IColumnDefinition {
   public enumValues?: string[];
 
   /**
+   * The component count of a `vector` column, when the declaration sized one.
+   */
+  public dimensions?: number;
+
+  /**
    * The blueprint the column was declared on. Columns created directly with
    * `new ColumnDefinition(...)` have none, which only means there is no table
    * to attach an index or a modification to.

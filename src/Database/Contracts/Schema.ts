@@ -55,6 +55,14 @@ export interface Schema {
    * afterwards even when the callback throws.
    */
   withoutForeignKeyConstraints<T>(callback: () => Promise<T> | T): Promise<T>;
+
+  /**
+   * Create the vector extension (pgvector) if it does not exist yet.
+   *
+   * PostgreSQL installs the extension; drivers without an extension mechanism
+   * fail with a clear error instead of running nothing.
+   */
+  ensureVectorExtensionExists(schema?: string): Promise<void>;
 }
 
 export interface Blueprint {
@@ -243,6 +251,16 @@ export interface Blueprint {
   primary(columns: string | string[]): void;
 
   /**
+   * Add a vector column, optionally sized with its dimension count
+   */
+  vector(column: string, dimensions?: number): ColumnDefinition;
+
+  /**
+   * Add a vector index on a column
+   */
+  vectorIndex(column: string | string[], indexName?: string): void;
+
+  /**
    * Add a foreign key
    */
   foreign(columns: string | string[], indexName?: string): ForeignKeyDefinition;
@@ -281,6 +299,11 @@ export interface Blueprint {
    * Drop a foreign key by name, or by the columns it covers
    */
   dropForeign(columns: string | string[]): void;
+
+  /**
+   * Drop a vector index by name, or by the column it covers
+   */
+  dropVectorIndex(column: string | string[]): void;
 
   /**
    * Rename an index

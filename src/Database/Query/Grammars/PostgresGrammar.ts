@@ -4,6 +4,7 @@
  * Compiles query state for PostgreSQL (the `postgres` / `postgres.js` driver).
  */
 
+import type { Expression } from '@/Database/Query/Expression';
 import { QueryGrammar, type QueryState } from './QueryGrammar';
 
 export class PostgresGrammar extends QueryGrammar {
@@ -17,6 +18,23 @@ export class PostgresGrammar extends QueryGrammar {
    */
   supportsReturning(): boolean {
     return true;
+  }
+
+  /**
+   * pgvector gives every supported operator, so the vector query methods run
+   * here once the extension is installed.
+   */
+  supportsVectorDistance(): boolean {
+    return true;
+  }
+
+  /**
+   * pgvector's cosine-distance operator: `<=>` between the column and the
+   * bound vector parameter. The driver receives the vector as a text parameter,
+   * which pgvector casts to `vector` when resolving the operator.
+   */
+  compileVectorDistanceExpression(column: string | Expression): string {
+    return `(${this.wrap(column)} <=> ?)`;
   }
 
   /**
