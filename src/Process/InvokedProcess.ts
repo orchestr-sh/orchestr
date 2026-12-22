@@ -66,7 +66,24 @@ export interface InvokedProcessOptions {
   tracker?: ProcessTracker;
 }
 
-export class InvokedProcess implements InvokedProcessContract {
+/**
+ * What a started process exposes to the pool and the factory: Laravel's
+ * contract plus the promise seams Node needs. FakeInvokedProcess
+ * implements it as well, so pools, pipes and assertions drive faked and
+ * real children through one type.
+ */
+export interface InvokedProcessHandle extends InvokedProcessContract {
+  /** Settles when the OS accepted the spawn (a fake is scripted already) */
+  readonly startup: Promise<void>;
+
+  /** Settles when the process finished and released its resources */
+  readonly settlement: Promise<void>;
+
+  /** Stop the process if it is still running */
+  stop(timeout?: number, signal?: ProcessSignal): Promise<number | null>;
+}
+
+export class InvokedProcess implements InvokedProcessHandle {
   /**
    * Resolve once the child has been spawned by the OS; reject with a
    * ProcessStartFailedException when spawning itself fails.
@@ -403,6 +420,9 @@ export class InvokedProcess implements InvokedProcessContract {
 
   protected onError = (error: Error): void => {
     if (!this.spawned) {
+      // A child that never spawned will not emit 'close', so release the
+      // tracking/timers here before surfacing the startup failure.
+      this.finalize();
       this.rejectStartup(new ProcessStartFailedException(this.commandLine, error));
       return;
     }

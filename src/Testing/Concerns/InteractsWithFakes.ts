@@ -10,6 +10,8 @@
  */
 
 import type { CacheManager } from '@/Cache/CacheManager';
+import type { Factory } from '@/Process/Factory';
+import type { FakeProcessDefinition, FakeProcessHandler } from '@/Process/FakeProcessHandlers';
 import type { BroadcastFake } from '@/Support/Testing/Fakes/BroadcastFake';
 import type { EventFake } from '@/Support/Testing/Fakes/EventFake';
 import type { HttpFake, StubResponse } from '@/Support/Testing/Fakes/HttpFake';
@@ -21,8 +23,10 @@ import type { TestApplicationConstructor } from '@/Testing/contracts';
 import { Cache } from '@/Facades/Cache';
 import { Event } from '@/Facades/Event';
 import { Mail as MailFacade } from '@/Facades/Mail';
+import { Process } from '@/Facades/Process';
 import { Queue } from '@/Facades/Queue';
 import { Storage } from '@/Facades/Storage';
+import { defaultFactory } from '@/Process/Factory';
 import { Broadcast, Http, Mail, Notification } from '@/Testing/Fakes';
 
 export function InteractsWithFakes<T extends TestApplicationConstructor>(Base: T) {
@@ -97,6 +101,15 @@ export function InteractsWithFakes<T extends TestApplicationConstructor>(Base: T
     }
 
     /**
+     * Answer processes from fakes instead of spawning children, and record
+     * them for `assertRan`/`assertRanTimes`/`assertDidntRun`/`assertRanInOrder`
+     * Laravel: Process::fake()
+     */
+    fakeProcesses(fakes?: FakeProcessDefinition | FakeProcessHandler | null): Factory {
+      return Process.fake(fakes);
+    }
+
+    /**
      * Undo every process-wide fake installed through these helpers.
      * Teardown does this automatically.
      */
@@ -105,6 +118,21 @@ export function InteractsWithFakes<T extends TestApplicationConstructor>(Base: T
       Mail.stop();
       Notification.stop();
       Broadcast.stop();
+      this.restoreProcessFaking();
+    }
+
+    /**
+     * Restore real process execution wherever a test could have faked it:
+     * the application's `process` binding when a provider registered one,
+     * plus the process-wide default factory the facade falls back to (which
+     * outlives the application, so faking it needs an explicit reset).
+     */
+    restoreProcessFaking(): void {
+      if (this.app && this.app.bound('process')) {
+        this.app.make<Factory>('process').stopFaking();
+      }
+
+      defaultFactory().stopFaking();
     }
 
     constructor(...args: any[]) {

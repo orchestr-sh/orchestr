@@ -1,8 +1,9 @@
 /**
  * InvokedProcessPool
  *
- * The live handle returned by `Pool::start()`: every child is already
- * spawned, keyed by the name or position it was declared with. Mirrors
+ * The live handle returned by `Pool::start()`: every process is already
+ * invoked, keyed by the name or position it was declared with - a real
+ * child, or the FakeInvokedProcess a faked pool answers with. Mirrors
  * Illuminate\Process\InvokedProcessPool, with two Node-specific twists:
  *
  *  - `signal()`/`stop()` cover the whole pool (Laravel's collection
@@ -15,14 +16,14 @@
 
 import type { ProcessSignal } from './Contracts/InvokedProcess';
 import type { ProcessResult as ProcessResultContract } from './Contracts/ProcessResult';
-import type { InvokedProcess } from './InvokedProcess';
+import type { InvokedProcessHandle } from './InvokedProcess';
 import type { PoolKey } from './Pool';
 import { ProcessPoolResults } from './ProcessPoolResults';
 
-export class InvokedProcessPool implements Iterable<[PoolKey, InvokedProcess]> {
-  protected readonly processes: Map<PoolKey, InvokedProcess>;
+export class InvokedProcessPool implements Iterable<[PoolKey, InvokedProcessHandle]> {
+  protected readonly processes: Map<PoolKey, InvokedProcessHandle>;
 
-  constructor(invokedProcesses: ReadonlyArray<readonly [PoolKey, InvokedProcess]>) {
+  constructor(invokedProcesses: ReadonlyArray<readonly [PoolKey, InvokedProcessHandle]>) {
     this.processes = new Map(invokedProcesses);
   }
 
@@ -30,7 +31,7 @@ export class InvokedProcessPool implements Iterable<[PoolKey, InvokedProcess]> {
    * Send a signal to each running process in the pool, returning the
    * processes that were signalled.
    */
-  signal(signal: ProcessSignal): InvokedProcess[] {
+  signal(signal: ProcessSignal): InvokedProcessHandle[] {
     const running = this.running();
 
     for (const invoked of running) {
@@ -58,7 +59,7 @@ export class InvokedProcessPool implements Iterable<[PoolKey, InvokedProcess]> {
   /**
    * Get the processes in the pool that are still currently running.
    */
-  running(): InvokedProcess[] {
+  running(): InvokedProcessHandle[] {
     return [...this.processes.values()].filter((invoked) => invoked.running());
   }
 
@@ -115,15 +116,15 @@ export class InvokedProcessPool implements Iterable<[PoolKey, InvokedProcess]> {
   /**
    * Get the process registered under the given key.
    */
-  get(key: PoolKey): InvokedProcess | undefined {
+  get(key: PoolKey): InvokedProcessHandle | undefined {
     return this.processes.get(key);
   }
 
   /**
    * The invoked processes as a plain object keyed by the original keys.
    */
-  all(): Record<string, InvokedProcess> {
-    const processes: Record<string, InvokedProcess> = {};
+  all(): Record<string, InvokedProcessHandle> {
+    const processes: Record<string, InvokedProcessHandle> = {};
 
     for (const [key, invoked] of this.processes) {
       processes[String(key)] = invoked;
@@ -149,7 +150,7 @@ export class InvokedProcessPool implements Iterable<[PoolKey, InvokedProcess]> {
   /**
    * Iterate the invoked processes as [key, process] pairs.
    */
-  [Symbol.iterator](): Iterator<[PoolKey, InvokedProcess]> {
+  [Symbol.iterator](): Iterator<[PoolKey, InvokedProcessHandle]> {
     return this.processes[Symbol.iterator]();
   }
 }

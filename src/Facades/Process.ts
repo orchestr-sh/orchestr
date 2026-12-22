@@ -4,12 +4,16 @@
  * Static access to the process factory. Fluent configuration and
  * invocation (`Process.path(dir).run(['ls'])`, `Process.timeout(5).start(...)`),
  * pools and pipelines (`Process.pool(...)`, `Process.concurrently(...)`,
- * `Process.pipe([...])`), plus `dispose()` to stop lingering children.
+ * `Process.pipe([...])`), faking (`Process.fake({...})`, `Process.result()`,
+ * `Process.describe()`, `Process.sequence()`, `Process.preventStrayProcesses()`,
+ * `Process.assertRan(...)` and friends, undone by `Process.stopFaking()`),
+ * plus `dispose()` to stop lingering children.
  *
  * The facade resolves the `process` container binding when an application
  * registered one (via ProcessServiceProvider); with no binding it falls back
  * to the process-wide default factory, so standalone scripts and tests can
- * invoke processes without booting anything.
+ * invoke processes without booting anything. Faking follows the same rule:
+ * it installs on whichever factory the facade is talking to.
  *
  * @example
  * ```typescript
@@ -25,6 +29,18 @@
  * const invoked = await Process.start(['node', '-e', 'setTimeout(()=>{},500)']);
  * while (invoked.running()) invoked.ensureNotTimedOut();
  * await invoked.wait();
+ * ```
+ *
+ * @example
+ * ```typescript
+ * // In an application test: no child is spawned, nothing is a surprise.
+ * Process.preventStrayProcesses();
+ * Process.fake({ 'git *': Process.result('nothing to commit') });
+ *
+ * await Process.run(['git', 'status']);
+ *
+ * Process.assertRan(['git', 'status']);
+ * Process.stopFaking();
  * ```
  */
 

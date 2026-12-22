@@ -18,6 +18,12 @@
  *  - Total and idle timeouts are enforced with timers that terminate the
  *    child and reject the pending wait with a ProcessTimedOutException.
  *
+ * Faking is resolved here too, behind the same seam Laravel uses: the
+ * factory's fake handlers are handed to the pending process, `run`/`start`
+ * consult them *before* spawning anything, and unmatched commands either
+ * execute normally or raise the stray-process error when the factory
+ * prevents that.
+ *
  * Since JS gives properties and methods a single namespace, the Laravel
  * public `$command` / `$path` / ... fields are reached through the
  * getCommand()/getPath()/... inspectors rather than as bare properties.
@@ -28,7 +34,15 @@ import { spawn } from 'node:child_process';
 import type { ProcessOutputHandler } from './Contracts/InvokedProcess';
 import type { ProcessResult as ProcessResultContract } from './Contracts/ProcessResult';
 import type { Factory } from './Factory';
+import type { FakeProcessHandlerEntry, FakeProcessValue } from './FakeProcessHandlers';
+import type { InvokedProcessHandle } from './InvokedProcess';
+import { FakeInvokedProcess } from './FakeInvokedProcess';
+import { FakeProcessDescription } from './FakeProcessDescription';
+import { commandCandidates, selectFakeHandler } from './FakeProcessHandlers';
+import { FakeProcessResult } from './FakeProcessResult';
+import { FakeProcessSequence } from './FakeProcessSequence';
 import { InvokedProcess } from './InvokedProcess';
+import { ProcessResult } from './ProcessResult';
 
 export type ProcessCommand = string | string[];
 
@@ -62,6 +76,12 @@ export class PendingProcess {
   protected spawnExtras: SpawnOptions = {};
 
   protected outputHandlers: ProcessOutputHandler[] = [];
+
+  /**
+   * The factory's fake handlers, attached when the factory mints this
+   * builder (Laravel's `$fakeHandlers`).
+   */
+  protected fakeHandlers: FakeProcessHandlerEntry[] = [];
 
   constructor(protected readonly factory: Factory) {}
 
@@ -251,20 +271,82 @@ export class PendingProcess {
   }
 
   /**
+   * Specify the fake process result handlers for the pending process.
+   *
+   * The factory hands its table over when it mints the builder, exactly
+   * like `Factory::newPendingProcess()` does in Laravel.
+   */
+  withFakeHandlers(handlers: FakeProcessHandlerEntry[]): this {
+    this.fakeHandlers = handlers;
+
+    return this;
+  }
+
+  /**
+   * Inspect the command line the configured command renders to - the
+   * identity results, fakes and assertions use for an invocation.
+   */
+  getCommandLine(): string {
+    return this.pendingCommand === null ? '' : this.commandLineFor(this.pendingCommand);
+  }
+
+  /**
    * Run the process and await its result.
+   *
+   * A faked command is answered without spawning anything; an unmatched one
+   * either runs for real or, when the factory prevents stray processes,
+   * throws before a child is created.
    *
    * @throws {ProcessTimedOutException} when the child exceeds its total or idle timeout
    */
   async run(command?: ProcessCommand, output?: ProcessOutputHandler): Promise<ProcessResultContract> {
-    const invoked = await this.start(command, output);
+    const resolved = this.configure(command);
 
-    return invoked.wait();
+    const entry = this.fakeFor();
+
+    if (entry !== null) {
+      const result = await this.resolveSynchronousFake(entry);
+
+      this.factory.recordIfRecording(this, result);
+
+      return result;
+    }
+
+    this.guardStrayProcess();
+
+    return (await this.invoke(resolved, this.handlersFor(output))).wait();
   }
 
   /**
-   * Start the process in the background, returning an InvokedProcess.
+   * Start the process in the background.
+   *
+   * A faked command comes back as a FakeInvokedProcess that plays out its
+   * description; everything else spawns a real child.
    */
-  async start(command?: ProcessCommand, output?: ProcessOutputHandler): Promise<InvokedProcess> {
+  async start(command?: ProcessCommand, output?: ProcessOutputHandler): Promise<InvokedProcessHandle> {
+    const resolved = this.configure(command);
+
+    const entry = this.fakeFor();
+
+    if (entry !== null) {
+      const fake = await this.resolveAsynchronousFake(entry, this.handlersFor(output));
+
+      this.factory.recordIfRecording(this, fake.predictProcessResult());
+
+      return fake;
+    }
+
+    this.guardStrayProcess();
+
+    return this.invoke(resolved, this.handlersFor(output));
+  }
+
+  /**
+   * Apply the invocation command and validate the pending configuration,
+   * the same checks Symfony runs when it builds the process - so a bad
+   * option fails identically for faked and real commands.
+   */
+  protected configure(command?: ProcessCommand): ProcessCommand {
     if (command !== undefined && command !== null) {
       this.pendingCommand = command;
     }
@@ -285,12 +367,25 @@ export class PendingProcess {
       throw new Error('Idle timeout cannot be set while the output is disabled.');
     }
 
-    const child = this.toChildProcess(resolved);
+    return resolved;
+  }
 
-    const handlers = output ? [...this.outputHandlers, output] : [...this.outputHandlers];
+  /**
+   * The real-time handlers for one invocation: the registered callbacks
+   * plus whatever `run`/`start` was given.
+   */
+  protected handlersFor(output?: ProcessOutputHandler): ProcessOutputHandler[] {
+    return output ? [...this.outputHandlers, output] : [...this.outputHandlers];
+  }
+
+  /**
+   * Spawn the underlying child and wait until the OS accepted it.
+   */
+  protected async invoke(command: ProcessCommand, handlers: ProcessOutputHandler[]): Promise<InvokedProcess> {
+    const child = this.toChildProcess(command);
 
     const invoked = new InvokedProcess(child, {
-      command: this.commandLineFor(resolved),
+      command: this.commandLineFor(command),
       timeout: this.timeoutSeconds,
       idleTimeout: this.idleTimeoutSeconds,
       quiet: this.quiet || this.ttyMode,
@@ -304,6 +399,135 @@ export class PendingProcess {
     await invoked.startup;
 
     return invoked;
+  }
+
+  // ==================== Faking ====================
+
+  /**
+   * The most specific registered fake answering the configured command.
+   * Laravel: PendingProcess::fakeFor()
+   */
+  protected fakeFor(): FakeProcessHandlerEntry | null {
+    return this.fakeHandlers.length === 0 ? null : selectFakeHandler(this.fakeHandlers, commandCandidates(this));
+  }
+
+  /**
+   * Fail an unmatched command before spawning when the factory blocks
+   * stray processes, like Laravel's RuntimeException.
+   */
+  protected guardStrayProcess(): void {
+    if (this.factory.isRecording() && this.factory.preventingStrayProcesses()) {
+      throw new Error(`Attempted process [${this.getCommandLine()}] without a matching fake.`);
+    }
+  }
+
+  /**
+   * Resolve a fake value into the result a synchronous run reports.
+   * Laravel: PendingProcess::resolveSynchronousFake()
+   */
+  protected async resolveSynchronousFake(entry: FakeProcessHandlerEntry): Promise<ProcessResultContract> {
+    return this.synchronousFakeFor(await entry.handler(this), entry.pattern);
+  }
+
+  protected synchronousFakeFor(value: FakeProcessValue, context: string): ProcessResultContract {
+    const command = this.getCommandLine();
+
+    if (typeof value === 'number') {
+      return new FakeProcessResult('', value).withCommand(command);
+    }
+
+    if (typeof value === 'string' || Array.isArray(value)) {
+      return new FakeProcessResult('', 0, value).withCommand(command);
+    }
+
+    if (value instanceof ProcessResult) {
+      // A real result is reported verbatim; it already carries its command.
+      return value;
+    }
+
+    if (value instanceof FakeProcessResult) {
+      return value.withCommand(command);
+    }
+
+    if (value instanceof FakeProcessDescription) {
+      return value.toProcessResult(command);
+    }
+
+    if (value instanceof FakeProcessSequence) {
+      return this.synchronousFakeFor(value.next(context), context);
+    }
+
+    if (value instanceof Error) {
+      throw value;
+    }
+
+    throw new Error('Unsupported synchronous process fake result provided.');
+  }
+
+  /**
+   * Resolve a fake value into the asynchronous handle `start` reports.
+   * Laravel: PendingProcess::resolveAsynchronousFake()
+   */
+  protected async resolveAsynchronousFake(
+    entry: FakeProcessHandlerEntry,
+    handlers: ProcessOutputHandler[]
+  ): Promise<FakeInvokedProcess> {
+    const description = this.asynchronousFakeFor(await entry.handler(this), entry.pattern);
+
+    return new FakeInvokedProcess(this.getCommandLine(), description).withOutputHandler(
+      this.fakeOutputHandler(handlers)
+    );
+  }
+
+  protected asynchronousFakeFor(value: FakeProcessValue, context: string): FakeProcessDescription {
+    let resolved: FakeProcessValue = value;
+
+    if (typeof resolved === 'number') {
+      resolved = new FakeProcessResult('', resolved);
+    } else if (typeof resolved === 'string' || Array.isArray(resolved)) {
+      resolved = new FakeProcessResult('', 0, resolved);
+    }
+
+    if (resolved instanceof FakeProcessDescription) {
+      return resolved;
+    }
+
+    if (resolved instanceof ProcessResult || resolved instanceof FakeProcessResult) {
+      // A canned result is a lifecycle that is already over: no running
+      // iterations, and the described streams are whatever it captured.
+      return new FakeProcessDescription()
+        .replaceOutput(resolved.output())
+        .replaceErrorOutput(resolved.errorOutput())
+        .runsFor(0)
+        .exitCode(resolved.exitCode() ?? 0);
+    }
+
+    if (resolved instanceof FakeProcessSequence) {
+      return this.asynchronousFakeFor(resolved.next(context), context);
+    }
+
+    if (resolved instanceof Error) {
+      throw resolved;
+    }
+
+    throw new Error('Unsupported asynchronous process fake result provided.');
+  }
+
+  /**
+   * Compose the registered callbacks into the one handler a fake writes
+   * its staged lines through. Quiet and TTY runs capture nothing, matching
+   * what a real child would report.
+   */
+  protected fakeOutputHandler(handlers: ProcessOutputHandler[]): ProcessOutputHandler | null {
+    if (handlers.length === 0 || this.quiet || this.ttyMode) {
+      return null;
+    }
+
+    return (type, buffer) => {
+      for (const handler of [...handlers]) {
+        handler(type, buffer);
+      }
+    };
   }
 
   /**

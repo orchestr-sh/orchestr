@@ -18,7 +18,7 @@
 
 import type { ProcessOutputHandler, ProcessOutputStream } from './Contracts/InvokedProcess';
 import type { Factory } from './Factory';
-import type { InvokedProcess } from './InvokedProcess';
+import type { InvokedProcessHandle } from './InvokedProcess';
 import type { ProcessEnvironment, ProcessInput, ProcessCommand } from './PendingProcess';
 import type { ProcessPoolResults } from './ProcessPoolResults';
 import { InvokedProcessPool } from './InvokedProcessPool';
@@ -193,9 +193,10 @@ export class Pool {
   /**
    * Start all of the processes in the pool.
    *
-   * Every command is handed to the OS before any startup is awaited, so
-   * the children genuinely run side by side. If one fails to start, all
-   * already-spawned siblings are stopped before the error propagates.
+   * Every command is invoked before any startup is awaited, so the
+   * children genuinely run side by side (faked commands settle straight
+   * away through the same seam). If one fails to start, all
+   * already-invoked siblings are stopped before the error propagates.
    *
    * @throws {Error} when the pool is empty, has duplicate keys or an entry without a command
    */
@@ -231,7 +232,7 @@ export class Pool {
     this.started = true;
 
     const entries = this.pendingEntries.splice(0);
-    const spawned: InvokedProcess[] = [];
+    const spawned: InvokedProcessHandle[] = [];
 
     const attempts = entries.map(({ key, process }) =>
       process
@@ -258,7 +259,7 @@ export class Pool {
     // outcomes share the entries order, keeping declared keys aligned.
     return new InvokedProcessPool(
       entries.map(
-        (entry, index) => [entry.key, (outcomes[index] as PromiseFulfilledResult<InvokedProcess>).value] as const
+        (entry, index) => [entry.key, (outcomes[index] as PromiseFulfilledResult<InvokedProcessHandle>).value] as const
       )
     );
   }

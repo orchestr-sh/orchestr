@@ -2912,7 +2912,76 @@ With `ProcessServiceProvider` registered the facade resolves the container's
 back to a process-wide default factory. The factory tracks started-but-
 unsettled processes so a shutdown hook can terminate them with
 `dispose()` - Node, unlike PHP, has no destructors to kill children for you.
-Pools, pipes and process fakes build on this foundation in later tickets.
+
+### Faking Processes
+
+Application tests never need to execute real commands. `Process.fake(...)`
+installs answers per command pattern - `*` wildcards included, with the most
+specific pattern answering a command - and nothing spawns:
+
+```typescript
+Process.fake({
+  'git *': Process.result('nothing to commit'), // stdout, stderr, exit code
+  'composer install': Process.sequence().push(Process.result('', 'resolve failed', 1)).push('installed'),
+});
+
+const result = await Process.run(['git', 'status']); // no child process
+
+result.output(); // 'nothing to commit\n'
+result.command(); // "'git' 'status'"
+result.exitCode(); // 0
+
+// Sequences advance per matching command pattern and fail clearly when spent.
+await Process.run('composer install'); // exit code 1
+await Process.run('composer install'); // 'installed'
+```
+
+Fakes can be shorthands or callbacks as well as results: a string is stdout,
+an array is lines of stdout, a number is an exit code, an `Error` is thrown,
+and a callback receives the `PendingProcess` - so it can answer per command,
+environment or path. Pools (`concurrently`) and pipelines (`pipe`) fan out
+over the same builder, so they are faked and recorded the same way.
+
+Every faked invocation is recorded for Laravel's assertions, which accept
+command strings, argument arrays or predicates:
+
+```typescript
+Process.assertRan('git status');
+Process.assertRan(['git', 'status']);
+Process.assertRanTimes((pending, result) => pending.getPath() === '/srv', 2);
+Process.assertDidntRun('rm -rf /');
+Process.assertRanInOrder(['git status', 'git commit -m "init"']);
+Process.assertNothingRan();
+```
+
+`describe()` scripts a whole asynchronous lifecycle instead of one final
+result - a process id, staged stdout/stderr released one line per `running()`
+call, a final exit code - so background/pool code is testable without timing:
+
+```typescript
+Process.fake({ 'build *': Process.describe().output('compiling').output('done').runsFor(2).exitCode(0) });
+
+const invoked = await Process.start('build app');
+
+invoked.running(); // true, and 'compiling\n' is delivered to the output callback
+invoked.latestOutput(); // staged lines, incrementally
+invoked.signal('SIGTERM'); // recorded - hasReceivedSignal('SIGTERM')
+
+const final = await invoked.wait(); // 'compiling\ndone\n', exit code 0
+```
+
+By default an unmatched command still runs for real; `preventStrayProcesses()`
+makes that an error raised before a child could spawn:
+
+```typescript
+Process.preventStrayProcesses();
+
+await Process.run('npm test'); // throws: Attempted process [npm test] without a matching fake.
+```
+
+`stopFaking()` restores real execution, drops the fake table and the stray
+guard, and clears the recording; `TestCase.fakeProcesses()` installs fakes and
+undoes them on teardown, so faking never leaks between tests.
 
 ## Localization
 
@@ -3107,12 +3176,13 @@ const mail = this.fakeMail();        // Mail.fake(): assertSent / assertSentTo /
 const notifications = this.fakeNotifications(); // assertSentTo...
 const storage = this.fakeStorage();  // Storage.fake(): in-memory disks, assertExists...
 const cache = this.fakeCache();      // Cache.fake(): every store is an array store
+const processes = this.fakeProcesses({ 'git *': Process.result('ok') }); // no children spawn
 ```
 
 `Queue.fake()`, `Event.fake()`, `Storage.fake()`, `Cache.fake()`,
-`Mail.fake()` and `Notification.fake()` are also available straight off the
-facades, and `Http` - whose outbound subsystem is still on its way - is
-exported from the testing module until it lands.
+`Mail.fake()`, `Notification.fake()` and `Process.fake()` are also available
+straight off the facades, and `Http` - whose outbound subsystem is still on
+its way - is exported from the testing module until it lands.
 
 ### Time Travel
 
@@ -4909,7 +4979,7 @@ npx orchestr deploy:rollback              # point the project back to the previo
 - ✅ Mail (Mailables rendered through the view system, smtp/log/array/failover transports, storage-disk attachments, queued delivery, fakes & assertions)
 - ✅ Notifications (mail/database/broadcast channels, `Notifiable` models, on-demand routing, stored `DatabaseNotification` rows, queued sends, `NotificationSent`/`NotificationFailed` events, fakes & assertions)
 - ✅ HTTP Client (`Http` facade / `http()` helper - fluent PendingRequest, verbs, JSON/form/multipart bodies, auth headers, digest challenge, sinks, retries with backoff, `throw`/`throwIf`/`retryWhen` hooks, fakes with pattern stubs, sequences & assertions, pluggable `Transport` over Node's `fetch`)
-- ✅ Process Execution (`Process` facade - Laravel-shaped `PendingProcess`/`InvokedProcess`/`ProcessResult` over `node:child_process`: shell-free array commands, explicit string-shell, `path`/`input`/`env` (with removal)/`timeout`/`idleTimeout`/`forever`/`quietly`/`tty`, real-time output callbacks, signals, incremental output, `wait`/`waitUntil`, failed/timeout/start exceptions, and `dispose()` child cleanup; pools, pipes & fakes to follow)
+- ✅ Process Execution (`Process` facade - Laravel-shaped `PendingProcess`/`InvokedProcess`/`ProcessResult` over `node:child_process`: shell-free array commands, explicit string-shell, `path`/`input`/`env` (with removal)/`timeout`/`idleTimeout`/`forever`/`quietly`/`tty`, real-time output callbacks, signals, incremental output, `wait`/`waitUntil`, failed/timeout/start exceptions, and `dispose()` child cleanup; pools and pipes over the same builder; and process fakes - `fake`/`result`/`sequence`/`describe`, `assertRan`/`assertRanTimes`/`assertDidntRun`/`assertRanInOrder`, `preventStrayProcesses`)
 - ✅ Localization (Translator with `:name` replacement, `|` pluralization & `{n}`/`[min,max]` specs, locale fallback chain, JSON + nested object/TS language files, `package::file.key` namespaces, `__()` / `trans_choice()`, `Lang` facade, `Accept-Language` middleware, translated validation messages, `lang:publish`)
 - ✅ Broadcasting (`Broadcast` facade / `broadcast()` helper - log/null/pusher drivers over the HTTP client, `ShouldBroadcast`/`ShouldBroadcastNow` events with `broadcastOn`/`broadcastAs`/`broadcastWith`/`broadcastWhen`/`broadcastQueue`, channel + presence authorization callbacks, the `/broadcasting/auth` controller & route helper, queued delivery through the queue subsystem, and `Broadcast::fake()` assertions)
 - ✅ Testing Framework (TestCase over the real Kernel, RefreshDatabase/DatabaseTransactions, response & database assertions, acting-as, service fakes, time travel)

@@ -10,18 +10,19 @@
  * - Pool / InvokedProcessPool / ProcessPoolResults: concurrent process pools
  *   via `Process.pool(...)` and `Process.concurrently(...)`.
  * - Pipe: connected pipelines via `Process.pipe(...)`, stdout into stdin.
+ * - Fakes: `Process.fake(...)` answers commands from FakeProcessResult,
+ *   FakeProcessSequence or FakeProcessDescription through FakeInvokedProcess,
+ *   records them for the assertRan* suite, and can block stray processes.
  * - Exceptions: ProcessFailedException, ProcessTimedOutException, ProcessStartFailedException.
- *
- * Process fakes are a separate ticket (052).
  */
 
 // Core
 export { Factory, defaultFactory } from './Factory';
-export type { ProcessTracker } from './Factory';
+export type { ProcessAssertion, ProcessTracker, RecordedProcess } from './Factory';
 export { PendingProcess } from './PendingProcess';
 export type { ProcessCommand, ProcessEnvironment, ProcessInput } from './PendingProcess';
 export { InvokedProcess } from './InvokedProcess';
-export type { InvokedProcessOptions } from './InvokedProcess';
+export type { InvokedProcessHandle, InvokedProcessOptions } from './InvokedProcess';
 export { ProcessResult } from './ProcessResult';
 export type { ProcessResultSnapshot } from './ProcessResult';
 export { Pool } from './Pool';
@@ -31,6 +32,16 @@ export { ProcessPoolResults } from './ProcessPoolResults';
 export { Pipe } from './Pipe';
 export type { PipeCommands, PipeConfigurer, PipeOutputHandler } from './Pipe';
 export { ProcessServiceProvider } from './ProcessServiceProvider';
+
+// Faking
+export { FakeInvokedProcess } from './FakeInvokedProcess';
+export { FakeProcessDescription } from './FakeProcessDescription';
+export type { FakeProcessOutputChunk } from './FakeProcessDescription';
+export { FakeProcessResult } from './FakeProcessResult';
+export type { FakeProcessOutput } from './FakeProcessResult';
+export { FakeProcessSequence } from './FakeProcessSequence';
+export type { FakeProcessEmptyValue, FakeProcessSequenceItem } from './FakeProcessSequence';
+export type { FakeProcessDefinition, FakeProcessHandler, FakeProcessValue } from './FakeProcessHandlers';
 
 // Contracts
 export type { ProcessOutputHandler, ProcessOutputStream, ProcessSignal } from './Contracts/InvokedProcess';
