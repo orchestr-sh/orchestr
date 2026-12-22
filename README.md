@@ -1869,11 +1869,12 @@ kernel.getExceptionHandler().dontReport(AuthenticationException); // variadic - 
 ## Session & CSRF Protection
 
 `SessionManager` builds session stores from config behind a `Store` contract,
-with `array`, `file`, `cookie` and `database` drivers built in - and `extend()`
-registers new drivers without touching the manager (OCP). The file store writes
-atomic, expiring `sess_<id>` payloads; the cookie store carries the whole session
-in one HMAC-signed payload; the database store keeps rows in a `sessions` table
-(`session:table` writes the migration):
+with `array`, `file`, `cookie`, `database` and `redis` drivers built in - and
+`extend()` registers new drivers without touching the manager (OCP). The file
+store writes atomic, expiring `sess_<id>` payloads; the cookie store carries the
+whole session in one HMAC-signed payload; the database store keeps rows in a
+`sessions` table (`session:table` writes the migration); the redis store keeps
+framework-encoded payloads in the shared Redis connections:
 
 ```typescript
 import {
@@ -1888,15 +1889,20 @@ import {
 app.register(new ConfigServiceProvider(app, {
   app: { key: 'your-app-key' }, // signs cookie-store payloads
   session: {
-    driver: 'database', // array | file | cookie | database
+    driver: 'database', // array | file | cookie | database | redis
     lifetime: 120, // minutes
     cookie: 'orchestr_session',
     path: '/',
     files: 'storage/framework/sessions',
-    connection: null, // database driver: null uses the default connection
+    connection: null, // database/redis driver: null uses the default connection
     table: 'sessions',
     lottery: [2, 100], // writes that prune expired rows, Laravel's session.lottery
     encrypt: false, // seal payloads with the application encrypter
+    // Redis driver: keys, request locking (Laravel's session.block family)
+    prefix: 'orchestr_session_', // defaults to this; see the Redis driver below
+    block: false, // serialize requests sharing a session ID
+    block_lock_seconds: 10, // how long a held request lock survives
+    block_wait_seconds: 10, // how long a waiting request holds off
     // HttpOnly + SameSite=Lax are defaults; Secure turns on in production
   },
 }));
@@ -1921,6 +1927,40 @@ through the same encrypter encrypted cookies use. Because the driver reads and
 writes through the database, `StartSession` awaits `session.start()` before the
 route runs and waits for the queued write after the response has been sent;
 standalone use awaits `store.start()` and `store.whenSaved()`.
+
+The redis driver runs on the shared `redis` manager (ticket 054): the same
+framework-encoded payload the database store writes (base64 JSON, sealable with
+`encrypt`) lands at `<prefix><id>`, and `connection` picks the Redis connection
+block the same way it picks the database one. This is where the driver differs
+from the others:
+
+- **TTL is the store.** Every write refreshes the key's expiry to
+  `lifetime` minutes - sliding expiry, like Laravel's redis session driver on
+  top of the cache store - while a read is a lone `GET`: it never creates a key
+  and never extends one. Redis ages sessions out, so `gc()` reports zero pruned
+  sessions and `session:garbage-collect` stays compatible but is effectively a
+  no-op; there is also no `lottery` to run.
+- **Keyspace.** Payload and request-lock keys live under `prefix`
+  (`orchestr_session_` by default; locks take the additional `lock:` segment),
+  so they can never collide with the cache (`orchestr_cache_`) or queue
+  (`queues:`) keyspaces.
+- **Request locking.** With `block: true`, requests sharing a session ID claim
+  an owner-checked `SET NX EX` lock before reading: the lock lasts
+  `block_lock_seconds`, a waiter retries up to `block_wait_seconds` and then
+  fails with `LockTimeoutException` instead of racing, and the lock is released
+  through a Lua compare-and-delete on every success and error path - a release
+  Redis never hears about expires on its own. This is the fix for concurrent
+  same-session requests clobbering each other's writes.
+- **Failure behaviour.** A Redis that cannot be reached fails `start()`/
+  `whenSaved()` loudly (and an unconfigured one explains that the driver needs
+  the `redis` service); the cookie keeps carrying the session ID either way.
+
+```typescript
+app.register(RedisServiceProvider); // the shared manager the driver rides on
+
+// config: { session: { driver: 'redis', connection: 'sessions', block: true },
+//           database: { redis: { connections: { sessions: { host: '127.0.0.1' } } } } }
+```
 
 CSRF middleware (`PreventRequestForgeryMiddleware`, Laravel 13's
 `PreventRequestForgery`) rejects unsafe methods unless the request vouches for
@@ -5251,8 +5291,8 @@ Cache.setPrefix(prefix)
 Orchestr ships the shared Redis service Laravel apps know from
 `Illuminate\Redis`: one `redis` manager resolves lazily-created, named
 connections that every Redis-backed feature - the cache store, the queue
-driver, and your own code - can reuse, instead of each subsystem owning its
-own client.
+driver, the session store, and your own code - can reuse, instead of each
+subsystem owning its own client.
 
 ### Setup
 
@@ -5348,9 +5388,9 @@ Event.listen(CommandExecuted, (event) => {
 });
 ```
 
-Lost-connection errors are classified consistently for cache/queue callers via
-`causedByLostConnection(error)` and `isRetryableRedisCommand(command)`, and
-idempotent commands are transparently replayed once against a rebuilt client.
+Lost-connection errors are classified consistently for cache/queue/session
+callers via `causedByLostConnection(error)` and `isRetryableRedisCommand(command)`,
+and idempotent commands are transparently replayed once against a rebuilt client.
 
 ### Custom drivers and client factories
 

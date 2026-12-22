@@ -62,12 +62,8 @@ export class ArraySessionStore extends BaseSessionStore {
    * lifetime like the array handler's internal garbage collector
    */
   protected expiresAt(): number {
-    const lifetime = Number(this.config.lifetime ?? 120);
+    const seconds = this.lifetimeSeconds();
 
-    return lifetime > 0 ? this.currentTime() + lifetime * 60 : 0;
-  }
-
-  protected currentTime(): number {
-    return Math.floor(Date.now() / 1000);
+    return seconds > 0 ? this.currentTime() + seconds : 0;
   }
 }

@@ -1079,10 +1079,13 @@ export type { Store as SessionStore, SessionRequestDetails } from './Session/Con
 // Session Stores
 export { BaseSessionStore } from './Session/Stores/BaseSessionStore';
 export type { SessionStoreConfig } from './Session/Stores/BaseSessionStore';
+export { PayloadSessionStore } from './Session/Stores/PayloadSessionStore';
+export type { PayloadSessionStoreConfig } from './Session/Stores/PayloadSessionStore';
 export { ArraySessionStore } from './Session/Stores/ArraySessionStore';
 export { FileSessionStore } from './Session/Stores/FileSessionStore';
 export { CookieSessionStore } from './Session/Stores/CookieSessionStore';
 export { DatabaseSessionStore } from './Session/Stores/DatabaseSessionStore';
+export { RedisSessionStore, REDIS_SESSION_RELEASE_SCRIPT } from './Session/Stores/RedisSessionStore';
 export type {
   DatabaseSessionStoreConfig,
   SessionDatabase,
@@ -1090,6 +1093,11 @@ export type {
   SessionTableConnection,
   SessionTableQuery,
 } from './Session/Stores/DatabaseSessionStore';
+export type {
+  RedisSessionClient,
+  RedisSessionSource,
+  RedisSessionStoreConfig,
+} from './Session/Stores/RedisSessionStore';
 
 // Session table schema (the `session:table` migration's columns, reusable)
 export { SESSIONS_TABLE, SESSION_USER_AGENT_LIMIT, defineSessionsTable } from './Session/SessionTable';
