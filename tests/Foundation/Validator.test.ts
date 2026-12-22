@@ -372,3 +372,65 @@ describe('Validator', () => {
     });
   });
 });
+
+describe('Validator engine extensions', () => {
+  describe('size rules on arrays', () => {
+    it('min counts array items', async () => {
+      const v = new Validator({ tags: ['a'] }, { tags: 'array|min:2' });
+      await v.validate();
+      expect(v.fails()).toBe(true);
+      expect(v.errors()['tags']).toEqual(['The tags must have at least 2 items.']);
+
+      const ok = new Validator({ tags: ['a', 'b'] }, { tags: 'array|min:2' });
+      expect(await ok.validate()).toBe(true);
+    });
+
+    it('max counts array items', async () => {
+      const v = new Validator({ tags: ['a', 'b', 'c'] }, { tags: 'array|max:2' });
+      await v.validate();
+      expect(v.fails()).toBe(true);
+      expect(v.errors()['tags']).toEqual(['The tags may not have more than 2 items.']);
+    });
+
+    it('size pins the array length', async () => {
+      const v = new Validator({ tags: ['a', 'b'] }, { tags: 'array|size:3' });
+      await v.validate();
+      expect(v.fails()).toBe(true);
+
+      const ok = new Validator({ tags: ['a', 'b', 'c'] }, { tags: 'array|size:3' });
+      expect(await ok.validate()).toBe(true);
+    });
+
+    it('keeps string/number semantics untouched', async () => {
+      expect(await new Validator({ s: 'ab' }, { s: 'min:3' }).validate()).toBe(false);
+      expect(await new Validator({ n: 2 }, { n: 'min:3' }).validate()).toBe(false);
+    });
+  });
+
+  describe('escaped dot attributes', () => {
+    it('resolves data keys containing literal dots', async () => {
+      const v = new Validator({ 'first.name': 'Ada' }, { 'first\\.name': 'required|string' });
+      expect(await v.validate()).toBe(true);
+      expect(v.validated()).toEqual({ 'first.name': 'Ada' });
+    });
+
+    it('reports the missing escaped attribute', async () => {
+      const v = new Validator({}, { 'first\\.name': 'required' });
+      await v.validate();
+      expect(v.fails()).toBe(true);
+      expect(v.errors()['first\\.name']).toBeDefined();
+    });
+
+    it('still splits plain dot paths into nested walks', async () => {
+      const v = new Validator({ user: { name: 'Ada' } }, { 'user.name': 'required' });
+      expect(await v.validate()).toBe(true);
+      expect(v.validated()).toEqual({ user: { name: 'Ada' } });
+    });
+
+    it('expands wildcards below escaped segments', async () => {
+      const v = new Validator({ 'a.b': ['x', ''] }, { 'a\\.b.*': 'filled' });
+      await v.validate();
+      expect(v.errors()['a\\.b.1']).toBeDefined();
+    });
+  });
+});

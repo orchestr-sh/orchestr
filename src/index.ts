@@ -12,6 +12,39 @@ export { ValidationException } from './Foundation/Http/ValidationException';
 export { Validator } from './Foundation/Http/Validator';
 export type { ValidationRules, ValidationRule, ValidationRuleObject } from './Foundation/Http/Validator';
 export { Rule } from './Foundation/Http/Rule';
+
+// JSON Schema
+export { JsonSchema } from './JsonSchema/JsonSchema';
+export { JsonSchemaTypeFactory } from './JsonSchema/JsonSchemaTypeFactory';
+export { Deserializer as JsonSchemaDeserializer } from './JsonSchema/Deserializer';
+export { Serializer as JsonSchemaSerializer } from './JsonSchema/Serializer';
+export { ValidationRules as JsonSchemaValidationRules } from './JsonSchema/ValidationRules';
+export type { DerivedRule as JsonSchemaDerivedRule, SchemaArray as JsonSchemaArray } from './JsonSchema';
+export type {
+  JsonSchemaContract,
+  SchemaBranches as JsonSchemaBranches,
+  SchemaProperties as JsonSchemaProperties,
+} from './JsonSchema/Contracts/JsonSchema';
+export { JsonSchemaException } from './JsonSchema/Exceptions/JsonSchemaException';
+export {
+  Type as JsonSchemaType,
+  StringType as JsonSchemaStringType,
+  IntegerType as JsonSchemaIntegerType,
+  NumberType as JsonSchemaNumberType,
+  BooleanType as JsonSchemaBooleanType,
+  ArrayType as JsonSchemaArrayType,
+  ObjectType as JsonSchemaObjectType,
+  UnionType as JsonSchemaUnionType,
+  AnyOfType as JsonSchemaAnyOfType,
+  UNION_SUPPORTED_TYPES as JSON_SCHEMA_UNION_SUPPORTED_TYPES,
+} from './JsonSchema/Types';
+export {
+  DistinctArrayItems,
+  MatchesAnyOf,
+  MatchesEnum,
+  RejectAdditionalProperties,
+  RejectEmptyString,
+} from './JsonSchema/Rules';
 export { Config as ConfigClass } from './Foundation/Config/Config';
 export { ConfigLoader } from './Foundation/Config/ConfigLoader';
 export { ConfigServiceProvider } from './Foundation/Config/ConfigServiceProvider';
