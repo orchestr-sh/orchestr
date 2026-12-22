@@ -833,6 +833,14 @@ export type {
 export type { DispatcherContract as BusDispatcherContract } from './Bus/Contracts/Dispatcher';
 export type { QueueingDispatcherContract as BusQueueingDispatcherContract } from './Bus/Contracts/QueueingDispatcher';
 
+// Bus Testing
+export { BusFake } from './Support/Testing/Fakes/BusFake';
+export type { BusDispatchChannel, DispatchedCommandRecord, FakedDispatcher } from './Support/Testing/Fakes/BusFake';
+export { PendingBatchFake } from './Support/Testing/Fakes/PendingBatchFake';
+export { PendingChainFake } from './Support/Testing/Fakes/PendingChainFake';
+export { describeMatcher, filterRecords, matchesRecord } from './Support/Testing/Fakes/matchers';
+export type { FakeMatcher } from './Support/Testing/Fakes/matchers';
+
 // Cache
 export { CacheManager } from './Cache/CacheManager';
 export type { CacheConfig, StoreConfig, StoreFactory } from './Cache/CacheManager';

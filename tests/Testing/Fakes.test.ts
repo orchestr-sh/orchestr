@@ -1,5 +1,5 @@
 /**
- * Fakes for queue, events, mail, notifications, HTTP, cache and storage
+ * Fakes for queue, bus, events, mail, notifications, HTTP, cache and storage
  *
  * Every side-effecting service must be replaceable with a recorder that
  * answers Laravel-style assertions, and the TestCase installs must be
@@ -10,9 +10,11 @@
 import { describe, it, expect } from 'vitest';
 import type { CacheManager } from '@/Cache/CacheManager';
 import type { Disk } from '@/Filesystem/Contracts/Disk';
+import type { BusFake } from '@/Support/Testing/Fakes/BusFake';
 import type { EventFake } from '@/Support/Testing/Fakes/EventFake';
 import type { QueueFake } from '@/Support/Testing/Fakes/QueueFake';
 import { Event } from '@/Events/Event';
+import { Bus } from '@/Facades/Bus';
 import { Cache } from '@/Facades/Cache';
 import { Process } from '@/Facades/Process';
 import { Storage } from '@/Facades/Storage';
@@ -43,6 +45,15 @@ class OrderPlaced extends Event {
   }
 }
 
+/** A plain (non-Job) self-handled command for bus-fake coverage */
+class SyncAudit {
+  public static ran = 0;
+
+  handle(): void {
+    SyncAudit.ran += 1;
+  }
+}
+
 class FakesTestCase extends TestCase {
   async testQueueFakeRecordsPushedJobs() {
     const queue = this.fakeQueue();
@@ -57,6 +68,44 @@ class FakesTestCase extends TestCase {
     const pushed = queue.pushed(WelcomeJob)[0] as WelcomeJob;
 
     expect(pushed.userId).toBe(42);
+  }
+
+  async testBusFakeRecordsCommandsPerChannel() {
+    SyncAudit.ran = 0;
+    const bus: BusFake = this.fakeBus();
+
+    await Bus.dispatch(new WelcomeJob(42));
+    await Bus.dispatchSync(new SyncAudit());
+
+    bus.assertDispatchedToQueue(WelcomeJob);
+    bus.assertDispatchedSync(SyncAudit);
+    bus.assertNotDispatchedToQueue(SyncAudit);
+    expect(SyncAudit.ran).toBe(0);
+
+    await Bus.chain([new WelcomeJob(1), new WelcomeJob(2)]).dispatch();
+    bus.assertChained([WelcomeJob, WelcomeJob]);
+
+    await Bus.batch([new WelcomeJob(3)])
+      .name('welcome')
+      .dispatch();
+    bus.assertBatchCount(1);
+    bus.assertBatchedJob(WelcomeJob, 1);
+    bus.assertBatched((batch) => batch.recordedName() === 'welcome');
+
+    expect(this.app.make('bus')).toBe(bus);
+  }
+
+  async testBusFakeVanishesWithTheTestApplication() {
+    // the previous test's fake is gone with its application: no leaked state
+    expect(Bus.isFaked()).toBe(false);
+    expect(SyncAudit.ran).toBe(0);
+
+    const queue = this.fakeQueue();
+
+    await Bus.dispatch(new WelcomeJob(5));
+
+    // the real bus routes queueables onto the (faked) queue again
+    expect(queue.pushed(WelcomeJob)).toHaveLength(1);
   }
 
   async testEventFakeRecordsDispatchedEvents() {

@@ -25,7 +25,8 @@
 
 import type { QueueDriver, QueueDriverJob } from '@/Queue/Contracts/QueueDriver';
 import type { Job } from '@/Queue/Job';
-import type { JobClass } from '@/Queue/Job';
+import type { FakeMatcher } from '@/Support/Testing/Fakes/matchers';
+import { describeMatcher, matchesRecord } from '@/Support/Testing/Fakes/matchers';
 
 /**
  * A single recorded dispatch
@@ -53,7 +54,12 @@ export interface PushedJobRecord {
   pushedAt: number;
 }
 
-type JobMatcher = string | JobClass | Job | (new (...args: any[]) => Job);
+/**
+ * Anything the fake can select a pushed job with. The shared fake matcher
+ * vocabulary (class, name, instance or predicate) keeps QueueFake and BusFake
+ * assertion semantics aligned (DRY).
+ */
+type JobMatcher = FakeMatcher<Job>;
 
 export class QueueFake implements QueueDriver {
   /**
@@ -232,24 +238,11 @@ export class QueueFake implements QueueDriver {
   }
 
   /**
-   * Determine whether a pushed job matches a class/name/instance matcher
+   * Determine whether a pushed job matches a class/name/instance/predicate
+   * matcher, through the shared fake matcher utilities (DRY).
    */
   protected matches(pushed: Job, matcher: JobMatcher): boolean {
-    if (matcher instanceof Object && typeof (matcher as any).handle === 'function' && !(matcher as any).prototype) {
-      // an instance: identity first, then constructor name
-      if (pushed === matcher) {
-        return true;
-      }
-
-      return pushed.constructor.name === matcher.constructor.name;
-    }
-
-    if (typeof matcher === 'string') {
-      return pushed.constructor.name === matcher || pushed.displayName() === matcher;
-    }
-
-    // a class constructor
-    return pushed instanceof (matcher as new (...args: any[]) => Job);
+    return matchesRecord(pushed, matcher);
   }
 
   /**
@@ -273,17 +266,7 @@ export class QueueFake implements QueueDriver {
   }
 
   protected describe(matcher: JobMatcher): string {
-    if (typeof matcher === 'string') {
-      return matcher;
-    }
-
-    if (matcher instanceof Object && typeof (matcher as any).handle === 'function' && !(matcher as any).prototype) {
-      return matcher.constructor.name;
-    }
-
-    const name = (matcher as any).name;
-
-    return typeof name === 'string' && name.length > 0 ? name : '<anonymous job>';
+    return describeMatcher(matcher, '<anonymous job>');
   }
 
   protected summary(): string {

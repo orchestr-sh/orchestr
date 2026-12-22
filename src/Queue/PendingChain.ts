@@ -84,6 +84,16 @@ export class PendingChain {
    * successful completion.
    */
   async dispatch(): Promise<string> {
+    return this.manager.dispatch(this.prepareChain());
+  }
+
+  /**
+   * Apply the chain configuration (connection/queue routing, chain metadata,
+   * catch/finally hooks, first-job delay) and return the head job. Shared
+   * with PendingChainFake so the test double records exactly what the real
+   * chain would have pushed (DRY).
+   */
+  protected prepareChain(): Job {
     if (this.jobs.length === 0) {
       throw new Error('Cannot dispatch an empty chain.');
     }
@@ -115,6 +125,6 @@ export class PendingChain {
       firstJob.delay = this._delay;
     }
 
-    return this.manager.dispatch(firstJob);
+    return firstJob;
   }
 }

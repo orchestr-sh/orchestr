@@ -65,6 +65,12 @@ export type { TestApplication, TestApplicationConstructor } from '@/Testing/cont
 
 // Fakes the testing layer installs
 export { createFakeCacheManager, FakeCacheManager } from '@/Support/Testing/Fakes/CacheFake';
+export { BusFake } from '@/Support/Testing/Fakes/BusFake';
+export type { BusDispatchChannel, DispatchedCommandRecord, FakedDispatcher } from '@/Support/Testing/Fakes/BusFake';
+export { PendingBatchFake } from '@/Support/Testing/Fakes/PendingBatchFake';
+export { PendingChainFake } from '@/Support/Testing/Fakes/PendingChainFake';
+export { describeMatcher, filterRecords, matchesRecord } from '@/Support/Testing/Fakes/matchers';
+export type { FakeMatcher } from '@/Support/Testing/Fakes/matchers';
 export { BroadcastFake } from '@/Support/Testing/Fakes/BroadcastFake';
 export type { RecordedBroadcast } from '@/Support/Testing/Fakes/BroadcastFake';
 export { EventFake } from '@/Support/Testing/Fakes/EventFake';
