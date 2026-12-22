@@ -26,6 +26,7 @@
 import type { QueueDriver, QueueDriverJob } from '@/Queue/Contracts/QueueDriver';
 import type { Job } from '@/Queue/Job';
 import type { FakeMatcher } from '@/Support/Testing/Fakes/matchers';
+import { QueueRoutes, type JobRouteTarget, type QueueRouteOptions } from '@/Queue/QueueRoutes';
 import { describeMatcher, matchesRecord } from '@/Support/Testing/Fakes/matchers';
 
 /**
@@ -76,6 +77,38 @@ export class QueueFake implements QueueDriver {
   }
 
   // ==================== QueueManager surface ====================
+
+  /**
+   * Register a class route on the shared QueueRoutes registry, mirroring
+   * QueueManager.route() (options object or Laravel's positional queue,
+   * connection form), so routing rules registered against a fake behave
+   * exactly like the real manager's.
+   */
+  route(
+    target: JobRouteTarget | JobRouteTarget[],
+    options: QueueRouteOptions | string = {},
+    connection?: string
+  ): void {
+    QueueRoutes.route(target, options, connection);
+  }
+
+  /**
+   * Resolve the route currently registered for a job instance
+   */
+  resolveRoute(job: Job): QueueRouteOptions | null {
+    return QueueRoutes.resolve(job);
+  }
+
+  /**
+   * Remove route registration(s); flushRoutes() clears every rule.
+   */
+  forgetRoute(target: JobRouteTarget | JobRouteTarget[]): void {
+    QueueRoutes.forget(target);
+  }
+
+  flushRoutes(): void {
+    QueueRoutes.flush();
+  }
 
   /**
    * Dispatch a job to its configured connection/queue (recorded only)
@@ -141,10 +174,14 @@ export class QueueFake implements QueueDriver {
   // ==================== QueueDriver surface ====================
 
   async push(job: Job, queue?: string): Promise<string> {
+    // Class routes resolve through the shared registry, so faked dispatches
+    // honour Queue.route(...) rules the same way the real manager does.
+    const route = QueueRoutes.resolve(job);
+
     this.pushedJobs.push({
       job,
-      connection: job.connection ?? this.connectionName,
-      queue: queue ?? job.queue ?? this.defaultQueue,
+      connection: job.connection || route?.connection || this.connectionName,
+      queue: queue ?? job.queue ?? route?.queue ?? this.defaultQueue,
       delay: job.delay ?? null,
       chain: this.extractChain(job),
       batchId: this.extractBatchId(job),

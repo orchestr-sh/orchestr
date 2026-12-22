@@ -9,11 +9,13 @@ export { Job } from './Job';
 export type { JobClass } from './Job';
 export { QueueManager } from './QueueManager';
 export type { QueueConfig, QueueConnectionConfig, QueueFailedConfig, QueueBatchingConfig } from './QueueManager';
+export { QueueRoutes } from './QueueRoutes';
+export type { QueueRouteOptions, JobRouteTarget } from './QueueRoutes';
 export { QueueServiceProvider } from './QueueServiceProvider';
 export { PendingDispatch } from './PendingDispatch';
 export { PendingChain } from './PendingChain';
 export { JobPayload } from './JobPayload';
-export type { JobPayloadData } from './JobPayload';
+export type { JobPayloadData, JobRouteSnapshot } from './JobPayload';
 
 // Contracts
 export type { QueueableJob } from './Contracts/QueueableJob';
