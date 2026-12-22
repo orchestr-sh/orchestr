@@ -10,7 +10,7 @@
  */
 
 import type { Disk, Uploadable, WriteOptions } from './Contracts/Disk';
-import type { FilesystemAdapter } from './Contracts/FilesystemAdapter';
+import type { FileContents, FilesystemAdapter } from './Contracts/FilesystemAdapter';
 
 export class FilesystemDisk implements Disk {
   constructor(
@@ -25,7 +25,7 @@ export class FilesystemDisk implements Disk {
     return this.adapter;
   }
 
-  put(path: string, contents: string | Buffer, options: WriteOptions = {}): Promise<boolean> {
+  put(path: string, contents: FileContents, options: WriteOptions = {}): Promise<boolean> {
     return this.adapter.put(path, contents, options);
   }
 

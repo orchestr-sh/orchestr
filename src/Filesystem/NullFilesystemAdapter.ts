@@ -6,14 +6,14 @@
  * environments where persisted storage should be a no-op.
  */
 
-import type { FilesystemAdapter, WriteOptions } from './Contracts/FilesystemAdapter';
+import type { FileContents, FilesystemAdapter, WriteOptions } from './Contracts/FilesystemAdapter';
 
 export class NullFilesystemAdapter implements FilesystemAdapter {
   async get(_path: string): Promise<Buffer | null> {
     return null;
   }
 
-  async put(_path: string, _contents: string | Buffer, _options?: WriteOptions): Promise<boolean> {
+  async put(_path: string, _contents: FileContents, _options?: WriteOptions): Promise<boolean> {
     return true;
   }
 

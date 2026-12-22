@@ -9,7 +9,7 @@
  * Mirrors Laravel's Illuminate\Contracts\Filesystem\Filesystem.
  */
 
-import type { WriteOptions } from './FilesystemAdapter';
+import type { FileContents, WriteOptions } from './FilesystemAdapter';
 
 export type { WriteOptions };
 
@@ -40,7 +40,7 @@ export interface Disk {
   /**
    * Write a file at an explicit path
    */
-  put(path: string, contents: string | Buffer, options?: WriteOptions): Promise<boolean>;
+  put(path: string, contents: FileContents, options?: WriteOptions): Promise<boolean>;
 
   /**
    * Store an upload under a hash-generated name inside a directory and

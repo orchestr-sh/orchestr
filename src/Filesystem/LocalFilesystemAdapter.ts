@@ -20,9 +20,11 @@ import type { Dirent, Stats } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { Str } from '@/Support/Str';
-import type { FilesystemAdapter, WriteOptions } from './Contracts/FilesystemAdapter';
+import type { FileContents, FilesystemAdapter, WriteOptions } from './Contracts/FilesystemAdapter';
 import { FileNotFoundException } from './FileNotFoundException';
 import { PathTraversalException } from './PathTraversalException';
+import { contentsToBuffer } from './Support/contents';
+import { assertSafeKey, normalizeKey } from './Support/keys';
 
 export interface LocalAdapterConfig {
   /** Absolute or relative root the disk is jailed to */
@@ -53,18 +55,20 @@ export class LocalFilesystemAdapter implements FilesystemAdapter {
     }
   }
 
-  async put(filePath: string, contents: string | Buffer, _options?: WriteOptions): Promise<boolean> {
+  async put(filePath: string, contents: FileContents, _options?: WriteOptions): Promise<boolean> {
     const local = this.localPath(filePath);
 
     try {
       await fs.mkdir(path.dirname(local), { recursive: true });
 
       // Atomic write: fill a temp file in the same directory and rename it
-      // over the target, which is atomic on POSIX filesystems
+      // over the target, which is atomic on POSIX filesystems. Streamed
+      // contents are collected first so the rename stays the atomic step.
       const temp = `${local}.${process.pid}.${Str.random(8)}.tmp`;
+      const payload = await contentsToBuffer(contents);
 
       try {
-        await fs.writeFile(temp, contents);
+        await fs.writeFile(temp, payload);
         await fs.rename(temp, local);
         return true;
       } catch (error) {
@@ -272,13 +276,7 @@ export class LocalFilesystemAdapter implements FilesystemAdapter {
    * Normalise a disk-relative key and reject any `..` segment
    */
   protected assertSafeKey(key: string): string {
-    const normalized = this.normalizeKey(key);
-
-    if (normalized.split('/').some((segment) => segment === '..')) {
-      throw new PathTraversalException(key);
-    }
-
-    return normalized;
+    return assertSafeKey(key);
   }
 
   /**
@@ -286,9 +284,7 @@ export class LocalFilesystemAdapter implements FilesystemAdapter {
    * (assertSafeKey rejects those explicitly)
    */
   protected normalizeKey(key: string): string {
-    return String(key ?? '')
-      .replace(/\\/g, '/')
-      .replace(/^\/+/, '');
+    return normalizeKey(key);
   }
 
   /**

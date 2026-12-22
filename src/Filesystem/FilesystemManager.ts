@@ -2,9 +2,10 @@
  * FilesystemManager
  *
  * Builds disks from configuration and keeps one instance per disk name.
- * Ships the three drivers every Laravel app starts with - `local`,
- * `public` and `null` - and `extend()` registers new drivers (S3 and
- * friends) without touching this class or any caller (OCP).
+ * Ships the drivers every Laravel app starts with - `local`, `public`,
+ * `null` - plus the `s3` cloud driver for S3-compatible object storage
+ * (MinIO, Cloudflare R2, ...), and `extend()` registers further drivers
+ * without touching this class or any caller (OCP).
  *
  * Mirrors Laravel's Illuminate\Filesystem\FilesystemManager.
  *
@@ -15,6 +16,7 @@
  *   disks: {
  *     local: { driver: 'local', root: '/var/www/app/storage/app' },
  *     public: { driver: 'local', root: '/var/www/app/storage/app/public', url: '/storage' },
+ *     s3: { driver: 's3', key: 'AKIA...', secret: '...', region: 'us-east-1', bucket: 'photos' },
  *   },
  * }, '/var/www/app');
  *
@@ -26,13 +28,19 @@
 
 import { isAbsolute } from 'path';
 import type { Disk, Uploadable } from './Contracts/Disk';
-import type { FilesystemAdapter, WriteOptions } from './Contracts/FilesystemAdapter';
+import type { FileContents, FilesystemAdapter, WriteOptions } from './Contracts/FilesystemAdapter';
+import type { S3AdapterConfig } from './S3FilesystemAdapter';
 import { FilesystemDisk } from './FilesystemDisk';
 import { LocalFilesystemAdapter } from './LocalFilesystemAdapter';
 import { NullFilesystemAdapter } from './NullFilesystemAdapter';
+import { S3FilesystemAdapter } from './S3FilesystemAdapter';
 
 /**
- * One `disks` entry per Laravel config/filesystems.php disk
+ * One `disks` entry per Laravel config/filesystems.php disk. Local disks
+ * carry root/url; the s3 driver additionally reads bucket, region,
+ * endpoint, key, secret, token, credentials, root (key prefix),
+ * usePathStyleEndpoint, visibility, url, temporaryUrl and options - see
+ * S3AdapterConfig.
  */
 export interface DiskConfig {
   /** Driver name resolved through the manager's factory table */
@@ -97,6 +105,14 @@ export class FilesystemManager {
 
     this.registerDriver('local', (diskConfig) => new LocalFilesystemAdapter(this.localAdapterConfig(diskConfig)));
     this.registerDriver('null', () => new NullFilesystemAdapter());
+    // The manager only selects the driver; all S3 request shaping lives in
+    // the adapter. `packages` on the disk config is a test seam that swaps
+    // in a faked AWS SDK bundle. The adapter validates the bucket at
+    // construction time, so the untyped disk entry is safe to hand over.
+    this.registerDriver(
+      's3',
+      (diskConfig, name) => new S3FilesystemAdapter(diskConfig as unknown as S3AdapterConfig, diskConfig.packages, name)
+    );
   }
 
   /**
@@ -180,7 +196,7 @@ export class FilesystemManager {
   // --- Proxy methods to the default disk for convenience ---
   // Laravel: FilesystemManager::__call() forwarding to disk()
 
-  put(path: string, contents: string | Buffer, options?: WriteOptions): Promise<boolean> {
+  put(path: string, contents: FileContents, options?: WriteOptions): Promise<boolean> {
     return this.disk().put(path, contents, options);
   }
 
