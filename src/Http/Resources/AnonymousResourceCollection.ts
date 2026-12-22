@@ -15,18 +15,19 @@ export class AnonymousResourceCollection extends ResourceCollection {
   /**
    * The resource class items are wrapped in, supplied by `collection()`
    */
-  protected declares: new (item: any) => JsonResource;
+  protected declares: (new (item: any) => JsonResource) | null = null;
 
-  constructor(resource: any, collects: new (item: any) => JsonResource) {
+  constructor(resource: any, collects?: new (item: any) => JsonResource) {
     super(resource);
-    this.declares = collects;
+    this.declares = collects ?? null;
   }
 
   /**
-   * Anonymous collections read the resource class off the instance
+   * Anonymous collections read the resource class off the instance, falling
+   * back to a static declaration when a subclass supplies one instead
    */
   protected collectsWith(): (new (item: any) => JsonResource) | null {
-    return this.declares;
+    return this.declares ?? (this.constructor as typeof ResourceCollection).collects;
   }
 }
 

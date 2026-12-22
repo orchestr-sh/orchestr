@@ -56,6 +56,19 @@ describe('MakeResourceCommand', () => {
     expect(content).toContain('export class PostCollection extends ResourceCollection');
   });
 
+  it('renders the JSON:API stub with --json-api', async () => {
+    await command.handle(['PostResource'], { 'json-api': true });
+
+    const filePath = join(basePath, 'app', 'Http', 'Resources', 'PostResource.ts');
+    expect(existsSync(filePath)).toBe(true);
+
+    const content = readFileSync(filePath, 'utf-8');
+    expect(content).toContain("import { JsonApiResource, JsonApiRequest } from '@orchestr-sh/orchestr'");
+    expect(content).toContain('export class PostResource extends JsonApiResource');
+    expect(content).toContain("return 'posts';");
+    expect(content).toContain('toRelationships(request: JsonApiRequest)');
+  });
+
   it('refuses existing files without --force', async () => {
     await command.handle(['PostResource'], {});
     const filePath = join(basePath, 'app', 'Http', 'Resources', 'PostResource.ts');

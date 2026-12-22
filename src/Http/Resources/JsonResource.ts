@@ -370,6 +370,14 @@ export class JsonResource {
    * metadata
    */
   protected extras(request?: any): Record<string, any> {
+    return this.userData();
+  }
+
+  /**
+   * The raw `with`/`additional` bags without any response-shape decisions -
+   * the JSON:API layer reads them straight into its `meta` member
+   */
+  protected userData(): Record<string, any> {
     return { ...this.withData, ...this.additionalData };
   }
 
