@@ -863,13 +863,36 @@ export { SyncDriver } from './Queue/Drivers/SyncDriver';
 export { DatabaseDriver as DatabaseQueueDriver } from './Queue/Drivers/DatabaseDriver';
 export { NullDriver as NullQueueDriver } from './Queue/Drivers/NullDriver';
 export { RedisDriver as RedisQueueDriver } from './Queue/Drivers/RedisDriver';
+export {
+  SqsQueue,
+  createSqsClient,
+  SQS_MAX_DELAY_SECONDS,
+  SQS_MAX_PAYLOAD_BYTES,
+  SQS_MAX_RETENTION_SECONDS,
+  SQS_MAX_VISIBILITY_TIMEOUT_SECONDS,
+} from './Queue/Drivers/SqsQueue';
 export type { RedisClient } from './Queue/Drivers/RedisDriver';
+export type {
+  SqsClientFactory,
+  SqsClientLike,
+  SqsMessageLike,
+  SqsQueueAttributes,
+  SqsReceiveMessageInput,
+  SqsSendMessageInput,
+} from './Queue/Drivers/SqsQueue';
 
 // Queue Uniqueness & Exceptions
 export { UniqueLock } from './Queue/UniqueLock';
 export type { UniqueLockToken } from './Queue/UniqueLock';
 export { TimeoutExceededException } from './Queue/Exceptions/TimeoutExceededException';
 export { MissingModelException } from './Queue/Exceptions/MissingModelException';
+export { MissingSqsDependencyException, SQS_PACKAGE } from './Queue/Exceptions/MissingSqsDependencyException';
+export { QueueCredentialsException } from './Queue/Exceptions/QueueCredentialsException';
+export { QueueDoesNotExistException } from './Queue/Exceptions/QueueDoesNotExistException';
+export { QueueThrottledException } from './Queue/Exceptions/QueueThrottledException';
+export { SqsLimitExceededException } from './Queue/Exceptions/SqsLimitExceededException';
+export type { SqsLimitName } from './Queue/Exceptions/SqsLimitExceededException';
+export { SqsQueueException } from './Queue/Exceptions/SqsQueueException';
 
 // Queue Testing
 export { QueueFake } from './Support/Testing/Fakes/QueueFake';

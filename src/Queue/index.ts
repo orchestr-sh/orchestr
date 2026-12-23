@@ -28,7 +28,23 @@ export { SyncDriver } from './Drivers/SyncDriver';
 export { DatabaseDriver } from './Drivers/DatabaseDriver';
 export { NullDriver } from './Drivers/NullDriver';
 export { RedisDriver, REDIS_POP_SCRIPT, REDIS_RELEASE_SCRIPT } from './Drivers/RedisDriver';
+export {
+  SqsQueue,
+  createSqsClient,
+  SQS_MAX_DELAY_SECONDS,
+  SQS_MAX_PAYLOAD_BYTES,
+  SQS_MAX_RETENTION_SECONDS,
+  SQS_MAX_VISIBILITY_TIMEOUT_SECONDS,
+} from './Drivers/SqsQueue';
 export type { RedisClient } from './Drivers/RedisDriver';
+export type {
+  SqsClientFactory,
+  SqsClientLike,
+  SqsMessageLike,
+  SqsQueueAttributes,
+  SqsReceiveMessageInput,
+  SqsSendMessageInput,
+} from './Drivers/SqsQueue';
 
 // Workers
 export { Worker } from './Workers/Worker';
@@ -38,6 +54,13 @@ export { DEFAULT_WORKER_OPTIONS } from './Workers/WorkerOptions';
 // Exceptions
 export { TimeoutExceededException } from './Exceptions/TimeoutExceededException';
 export { MissingModelException } from './Exceptions/MissingModelException';
+export { MissingSqsDependencyException, SQS_PACKAGE } from './Exceptions/MissingSqsDependencyException';
+export { QueueCredentialsException } from './Exceptions/QueueCredentialsException';
+export { QueueDoesNotExistException } from './Exceptions/QueueDoesNotExistException';
+export { QueueThrottledException } from './Exceptions/QueueThrottledException';
+export { SqsLimitExceededException } from './Exceptions/SqsLimitExceededException';
+export type { SqsLimitName } from './Exceptions/SqsLimitExceededException';
+export { SqsQueueException } from './Exceptions/SqsQueueException';
 
 // Uniqueness
 export { UniqueLock } from './UniqueLock';
