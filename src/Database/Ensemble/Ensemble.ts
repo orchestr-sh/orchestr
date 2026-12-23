@@ -1534,6 +1534,14 @@ export abstract class Ensemble extends HasRelationshipsMixin implements SoftDele
   }
 
   /**
+   * The model's raw attributes, as stored
+   * Laravel: Model::getAttributes()
+   */
+  getAttributes(): Record<string, any> {
+    return { ...this.attributes };
+  }
+
+  /**
    * Get the attributes that have been changed
    */
   getDirty(): Record<string, any> {

@@ -3,12 +3,19 @@
  *
  * Represents a polymorphic many-to-many relationship from the parent side
  * Example: Post has many Tags (where Tag can belong to many types via taggables table)
+ *
+ * The morph type rides along on every pivot write and narrows every pivot
+ * read, so one shared pivot table can hold relations for many parent types
+ * without them colliding.
  */
 
-import { Ensemble } from '@/Database/Ensemble/Ensemble';
+import type { Ensemble } from '@/Database/Ensemble/Ensemble';
 import { EnsembleBuilder } from '@/Database/Ensemble/EnsembleBuilder';
+import type { MorphPivot } from './MorphPivot';
+import type { Pivot } from './Pivot';
 import { BelongsToMany } from './BelongsToMany';
 import { MorphMap } from './MorphMap';
+import { pivotBaseClasses } from './pivotClasses';
 
 export class MorphToMany<TRelated extends Ensemble, TParent extends Ensemble> extends BelongsToMany<TRelated, TParent> {
   /**
@@ -63,7 +70,7 @@ export class MorphToMany<TRelated extends Ensemble, TParent extends Ensemble> ex
   }
 
   /**
-   * Set the where clause for eager loading
+   * Set the where clause for the relation query
    */
   protected addWhereConstraints(): void {
     const parentKeyValue = this.parent.getAttribute(this.parentKey);
@@ -72,6 +79,85 @@ export class MorphToMany<TRelated extends Ensemble, TParent extends Ensemble> ex
     if (parentKeyValue !== null && parentKeyValue !== undefined) {
       this.query.where(this.getQualifiedForeignPivotKeyName(), '=', parentKeyValue);
     }
+  }
+
+  /**
+   * The pivot rows of a polymorphic relation are morph pivots, which carry
+   * the type column through every keyed write
+   */
+  protected async defaultPivotClass(): Promise<typeof Pivot> {
+    const classes = await pivotBaseClasses();
+
+    return classes.MorphPivot;
+  }
+
+  /**
+   * Every new pivot row records which parent type it belongs to
+   */
+  protected baseAttachRecord(id: any, timed: boolean): Record<string, any> {
+    return {
+      ...super.baseAttachRecord(id, timed),
+      [this.morphType]: this.morphClass,
+    };
+  }
+
+  /**
+   * A pivot row is only identified by its key pair together with its type
+   */
+  protected pivotUniquenessKey(record: Record<string, any>): string {
+    return `${super.pivotUniquenessKey(record)}::${String(record[this.morphType])}`;
+  }
+
+  /**
+   * Create a new pivot model instance, carrying the morph metadata
+   */
+  async newPivot(attributes: Record<string, any> = {}, exists: boolean = false): Promise<Pivot> {
+    const pivot = await super.newPivot(attributes, exists);
+
+    // Only the morph pivot (or a subclass of one) knows its type column; a
+    // custom `using()` class that skips the morph base keeps working plain.
+    if (typeof (pivot as unknown as Partial<MorphPivot>).setMorphType === 'function') {
+      (pivot as unknown as MorphPivot).setMorphType(this.morphType).setMorphClass(this.morphClass);
+    }
+
+    return pivot;
+  }
+
+  /**
+   * Get the pivot columns for the relation, morph type included so reads can
+   * see which parent type each row belongs to
+   */
+  protected aliasedPivotColumns(): string[] {
+    const columns = [...new Set([this.foreignPivotKey, this.relatedPivotKey, this.morphType, ...this.pivotColumns])];
+
+    return columns.map((column) => `${this.qualifyPivotColumn(column)} as pivot_${column}`);
+  }
+
+  /**
+   * Pivot writes and reads are narrowed to this parent's morph type, so
+   * identically keyed rows of other types sharing the table stay untouched
+   */
+  newPivotQuery() {
+    const query = super.newPivotQuery();
+
+    if (this.morphClass) {
+      query.where(this.morphType, '=', this.morphClass);
+    }
+
+    return query;
+  }
+
+  /**
+   * Constrain the relation to rows of the given morph type(s)
+   */
+  wherePivotType(types: string | Ensemble | Array<string | Ensemble>, boolean: 'and' | 'or' = 'and'): this {
+    const list = Array.isArray(types) ? types : [types];
+
+    return this.wherePivotIn(
+      this.morphType,
+      list.map((type) => (typeof type === 'string' ? type : MorphMap.getMorphedModel(type))),
+      boolean
+    );
   }
 
   /**
@@ -107,97 +193,5 @@ export class MorphToMany<TRelated extends Ensemble, TParent extends Ensemble> ex
   setMorphClass(morphClass: string): this {
     this.morphClass = morphClass;
     return this;
-  }
-
-  /**
-   * Attach models to the parent with morph type
-   */
-  async attach(ids: any | any[], attributes: Record<string, any> = {}, touch: boolean = true): Promise<void> {
-    const idsArray = Array.isArray(ids) ? ids : [ids];
-    const parentKey = this.parent.getAttribute(this.parentKey);
-
-    if (!parentKey) {
-      throw new Error('Parent key must be set before attaching');
-    }
-
-    const records = idsArray.map((id) => ({
-      [this.foreignPivotKey]: parentKey,
-      [this.relatedPivotKey]: id,
-      [this.morphType]: this.morphClass,
-      ...attributes,
-    }));
-
-    const connection = this.parent.getConnection();
-    await connection.table(this.table).insert(records);
-  }
-
-  /**
-   * Detach models from the parent with morph type constraint
-   */
-  async detach(ids?: any | any[]): Promise<number> {
-    const query = this.newPivotQuery();
-    const parentKey = this.parent.getAttribute(this.parentKey);
-
-    if (!parentKey) {
-      return 0;
-    }
-
-    query.where(this.foreignPivotKey, '=', parentKey).where(this.morphType, '=', this.morphClass);
-
-    if (ids) {
-      const idsArray = Array.isArray(ids) ? ids : [ids];
-      query.whereIn(this.relatedPivotKey, idsArray);
-    }
-
-    return query.delete();
-  }
-
-  /**
-   * Sync the intermediate tables with morph type
-   */
-  async sync(ids: any[], detaching: boolean = true): Promise<{ attached: any[]; detached: any[]; updated: any[] }> {
-    const changes = {
-      attached: [] as any[],
-      detached: [] as any[],
-      updated: [] as any[],
-    };
-
-    const parentKey = this.parent.getAttribute(this.parentKey);
-    if (!parentKey) {
-      return changes;
-    }
-
-    // Get current IDs
-    const current = await this.newPivotQuery()
-      .where(this.foreignPivotKey, '=', parentKey)
-      .where(this.morphType, '=', this.morphClass)
-      .select(this.relatedPivotKey)
-      .get();
-
-    const currentIds = current.map((record: any) => record[this.relatedPivotKey]);
-    const idsToAttach = ids.filter((id) => !currentIds.includes(id));
-    const idsToDetach = detaching ? currentIds.filter((id: any) => !ids.includes(id)) : [];
-
-    // Detach old records
-    if (idsToDetach.length > 0) {
-      await this.detach(idsToDetach);
-      changes.detached = idsToDetach;
-    }
-
-    // Attach new records
-    if (idsToAttach.length > 0) {
-      await this.attach(idsToAttach);
-      changes.attached = idsToAttach;
-    }
-
-    return changes;
-  }
-
-  /**
-   * Create a new pivot query
-   */
-  protected newPivotQuery(): EnsembleBuilder<any> {
-    const connection = this.parent.getConnection();
-    return connection.table(this.table) as any;
   }
 }

@@ -554,6 +554,13 @@ export {
 // Polymorphic Relations
 export { MorphMap, MorphOne, MorphMany, MorphTo, MorphToMany, MorphedByMany } from './Database/Ensemble/Relations';
 
+// Pivot Models
+//
+// Exported from their own modules rather than the Relations barrel: the barrel
+// sits inside Ensemble's import graph, and these classes extend Ensemble.
+export { Pivot } from './Database/Ensemble/Relations/Pivot';
+export { MorphPivot } from './Database/Ensemble/Relations/MorphPivot';
+
 // Ensemble Concerns
 export { HasRelationshipsMixin } from './Database/Ensemble/Concerns/HasRelationships';
 export { DynamicRelation, defineDynamicRelation } from './Database/Ensemble/Concerns/HasDynamicRelations';
