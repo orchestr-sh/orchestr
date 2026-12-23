@@ -7,7 +7,7 @@
 
 import { join } from 'path';
 import { ServiceProvider } from '@/Foundation/ServiceProvider';
-import { csrf_token } from '@/Support/helpers';
+import { context, csrf_token, session } from '@/Support/helpers';
 import { ViewCache } from './Compilers/ViewCache';
 import { CompilerEngine } from './Engines/CompilerEngine';
 import { ViewFactory } from './ViewFactory';
@@ -52,13 +52,47 @@ export class ViewServiceProvider extends ServiceProvider {
       const factory = new ViewFactory(engine, config.paths, config.extensions);
 
       // Wire the engine back to the factory so @include / @extends / @each /
-      // @component resolve names, and @csrf can reach the session token.
+      // @component resolve names, and the framework-level directives reach
+      // the container-backed services they mirror in Laravel.
       engine.setResolver(factory);
+      engine.setContainer(this.app as never);
       engine.setCsrfTokenResolver(() => {
         try {
           return csrf_token();
         } catch {
           return '';
+        }
+      });
+      engine.setEnvironmentResolver((names) => this.app.environment(...names));
+      engine.setAuthResolver((guard) => {
+        if (!this.app.bound('auth')) {
+          return false;
+        }
+        const auth = this.app.make<{ guard: (name?: string) => { check: () => boolean | Promise<boolean> } }>('auth');
+        return auth.guard(guard).check();
+      });
+      engine.setGateResolver(async (mode, abilities, args) => {
+        if (!this.app.bound('gate')) {
+          return false;
+        }
+        const gate = this.app.make<{
+          check: (abilities: string | string[], args?: any) => Promise<boolean>;
+        }>('gate');
+        const granted = await gate.check(mode === 'canany' ? abilities : abilities[0], args);
+        return mode === 'cannot' ? !granted : granted;
+      });
+      engine.setSessionResolver(() => {
+        try {
+          return session();
+        } catch {
+          return null;
+        }
+      });
+      engine.setContextResolver((key, fallback) => {
+        try {
+          return context(key as string, fallback);
+        } catch {
+          return undefined;
         }
       });
 

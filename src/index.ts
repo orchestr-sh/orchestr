@@ -1546,19 +1546,37 @@ export type { AcceptLanguageEntry } from './Routing/Middleware/SetLocale';
 export { View } from './View/View';
 export { ViewFactory } from './View/ViewFactory';
 export type { ViewComposerCallback } from './View/ViewFactory';
+export { Component } from './View/Component';
+export type {
+  ComponentConstructor,
+  ComponentContainer,
+  ComponentRenderResult,
+  ComponentViewFactory,
+} from './View/Component';
+export { AnonymousComponent } from './View/AnonymousComponent';
+export { ComponentAttributeBag, isHtmlable } from './View/ComponentAttributeBag';
+export { ComponentResolver } from './View/ComponentResolver';
+export type { ComponentDefinition, ComponentViewFinder } from './View/ComponentResolver';
+export { InvalidComponentNameError, sanitizeComponentName } from './View/DynamicComponent';
 export type { ViewEngine, ViewResolver } from './View/Engines/ViewEngine';
 export { FileEngine } from './View/Engines/FileEngine';
 export { CompilerEngine, HtmlString } from './View/Engines/CompilerEngine';
 export type {
+  AuthConditionResolver,
   CompilerEngineOptions,
+  ContextResolver,
   CustomDirectiveHandler,
   DirectiveContext,
+  EnvironmentConditionResolver,
+  GateConditionResolver,
+  SessionResolver,
+  ViewSessionStore,
   ViewTranslator,
 } from './View/Engines/CompilerEngine';
 export { TemplateCompiler, ViewParseException } from './View/Compilers/TemplateCompiler';
 export { ShareErrorsFromSession, makeShareErrorsFromSession } from './View/Middleware/ShareErrorsFromSession';
 export { ViewCache } from './View/Compilers/ViewCache';
-export type { TemplateAst } from './View/Compilers/Ast';
+export type { BlockNode, BlockTest, ComponentTagNode, Node as ViewNode, TemplateAst } from './View/Compilers/Ast';
 export {
   ExpressionError,
   UndefinedVariableError,

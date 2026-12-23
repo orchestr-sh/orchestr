@@ -193,3 +193,110 @@ describe('view:cache / view:clear commands', () => {
     expect(logs.join('\n')).toContain('view service is not registered');
   });
 });
+
+describe('dependency invalidation: components, includes and registrations', () => {
+  const base = join(tmpdir(), `orchestr-viewdeps-${process.pid}-${Date.now()}`);
+  const viewsDir = join(base, 'views');
+  const cacheDir = join(base, 'framework/views');
+
+  let engine: CompilerEngine;
+  let factory: ViewFactory;
+  let pageFile: string;
+  let componentFile: string;
+  let partialFile: string;
+
+  const freshEngine = (): { engine: CompilerEngine; factory: ViewFactory } => {
+    const e = new CompilerEngine({ cache: new ViewCache(cacheDir) });
+    const f = new ViewFactory(e, [viewsDir]);
+    e.setResolver(f);
+    return { engine: e, factory: f };
+  };
+
+  beforeEach(() => {
+    rmSync(base, { recursive: true, force: true });
+    mkdirSync(join(viewsDir, 'components'), { recursive: true });
+    mkdirSync(join(viewsDir, 'partials'), { recursive: true });
+
+    pageFile = join(viewsDir, 'page.html');
+    componentFile = join(viewsDir, 'components', 'chip.html');
+    partialFile = join(viewsDir, 'partials', 'note.html');
+
+    writeFileSync(pageFile, "<x-chip>v1</x-chip>@include('partials.note')", 'utf8');
+    writeFileSync(componentFile, '<span>{{ $slot }}</span>', 'utf8');
+    writeFileSync(partialFile, 'note-a', 'utf8');
+
+    ({ engine, factory } = freshEngine());
+  });
+
+  afterEach(() => {
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  it('stores referenced files and the registry signature in the cache payload', async () => {
+    expect(await factory.make('page').render()).toBe('<span>v1</span>note-a');
+
+    const entry = JSON.parse(readFileSync(engine.getCache()!.pathFor(pageFile), 'utf8'));
+    expect(Object.keys(entry.deps).sort()).toEqual(
+      [`file:${componentFile}`, `file:${partialFile}`, '@registry'].sort()
+    );
+  });
+
+  it('re-renders with the new component source when a component file changes', async () => {
+    expect(await factory.make('page').render()).toBe('<span>v1</span>note-a');
+
+    writeFileSync(componentFile, '<b>{{ $slot }}!</b>', 'utf8');
+    expect(await factory.make('page').render()).toBe('<b>v1!</b>note-a');
+  });
+
+  it('invalidates the on-disk entry for a fresh engine when an include changes', async () => {
+    await factory.make('page').render();
+    // page + component + include all receive entries.
+    expect(listCacheFiles(cacheDir)).toHaveLength(3);
+
+    writeFileSync(partialFile, 'note-b', 'utf8');
+    const again = freshEngine();
+    expect(await again.factory.make('page').render()).toBe('<span>v1</span>note-b');
+  });
+
+  it('invalidates the on-disk entry for a fresh engine when a component changes', async () => {
+    await factory.make('page').render();
+
+    writeFileSync(componentFile, '<i>{{ $slot }}</i>', 'utf8');
+    const again = freshEngine();
+    expect(await again.factory.make('page').render()).toBe('<i>v1</i>note-a');
+  });
+
+  it('tracks inline component registrations in the signature', async () => {
+    writeFileSync(pageFile, '<x-note />', 'utf8');
+    engine.registerComponent('note', '<em>one</em>');
+    expect(await factory.make('page').render()).toBe('<em>one</em>');
+    const before = JSON.parse(readFileSync(engine.getCache()!.pathFor(pageFile), 'utf8')).deps['@registry'];
+
+    engine.registerComponent('note', '<em>two</em>');
+    expect(await factory.make('page').render()).toBe('<em>two</em>');
+    const after = JSON.parse(readFileSync(engine.getCache()!.pathFor(pageFile), 'utf8')).deps['@registry'];
+    expect(before).not.toBe(after);
+
+    const reopened = freshEngine();
+    reopened.engine.registerComponent('note', '<em>two</em>');
+    expect(await reopened.factory.make('page').render()).toBe('<em>two</em>');
+  });
+
+  it('reuses the disk entry when nothing referenced changed', async () => {
+    expect(await factory.make('page').render()).toBe('<span>v1</span>note-a');
+    const first = readFileSync(engine.getCache()!.pathFor(pageFile), 'utf8');
+
+    const again = freshEngine();
+    expect(await again.factory.make('page').render()).toBe('<span>v1</span>note-a');
+    expect(readFileSync(again.engine.getCache()!.pathFor(pageFile), 'utf8')).toBe(first);
+  });
+
+  it('ViewCache.get treats a dependency mismatch as a miss', () => {
+    const cache = new ViewCache(join(base, 'other-cache'));
+    cache.put('/v/a.html', 'src', [{ type: 'text', value: 'ok' }], { 'file:/c.html': 'hash-1' });
+
+    expect(cache.get('/v/a.html', 'src', () => ({ 'file:/c.html': 'hash-1' }))).toHaveLength(1);
+    expect(cache.get('/v/a.html', 'src', () => ({ 'file:/c.html': 'hash-2' }))).toBeNull();
+    expect(cache.get('/v/a.html', 'src', () => ({}))).toBeNull();
+  });
+});

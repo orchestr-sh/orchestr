@@ -23,6 +23,10 @@ interface CompilerCapableEngine extends ViewEngine {
   registerDirective?(name: string, handler: CustomDirectiveHandler): void;
   compileFile?(path: string): unknown;
   flushCompiled?(): number;
+  registerComponent?(alias: string, target: unknown): void;
+  registerComponents?(components: Record<string, unknown> | Array<[string, unknown]>): void;
+  registerComponentNamespace?(prefix: string, directory: string): void;
+  registerAnonymousComponentPath?(directory: string, prefix?: string | null): void;
 }
 
 export class ViewFactory implements ViewResolver {
@@ -32,6 +36,7 @@ export class ViewFactory implements ViewResolver {
   protected shared: Record<string, any> = {};
   protected composers: ComposerBinding[] = [];
   protected creators: ComposerBinding[] = [];
+  protected namespaces = new Map<string, string[]>();
 
   constructor(engine: ViewEngine, paths: string[], extensions: string[] = ['.html', '.orchestr.html']) {
     this.engine = engine;
@@ -110,11 +115,81 @@ export class ViewFactory implements ViewResolver {
   }
 
   /**
+   * Register a Blade component alias. `target` may be a Component subclass,
+   * an instance, a factory function, a view name, or inline markup (Laravel
+   * inline components).
+   * Laravel: Blade::component('alert', AlertComponent::class)
+   */
+  component(alias: string, target: unknown): void {
+    const engine = this.engine as CompilerCapableEngine;
+    if (typeof engine.registerComponent !== 'function') {
+      throw new Error('The active view engine does not support components.');
+    }
+    engine.registerComponent(alias, target);
+  }
+
+  /**
+   * Register many component aliases at once.
+   * Laravel: Blade::components(['alert' => AlertComponent::class])
+   */
+  components(components: Record<string, unknown> | Array<[string, unknown]>): void {
+    const engine = this.engine as CompilerCapableEngine;
+    if (typeof engine.registerComponents !== 'function') {
+      throw new Error('The active view engine does not support components.');
+    }
+    engine.registerComponents(components);
+  }
+
+  /**
+   * Map `<x-prefix::name>` to a directory (or class-component registry)
+   * for package components.
+   * Laravel: Blade::componentNamespace('Vendor\\Pkg', 'pkg')
+   */
+  componentNamespace(prefix: string, directory: string): void {
+    const engine = this.engine as CompilerCapableEngine;
+    if (typeof engine.registerComponentNamespace !== 'function') {
+      throw new Error('The active view engine does not support component namespaces.');
+    }
+    engine.registerComponentNamespace(prefix, directory);
+  }
+
+  /**
+   * Add an extra directory searched for anonymous `<x-...>` components.
+   * Laravel: Blade::anonymousComponentPath(__DIR__.'/../resources/views/components')
+   */
+  anonymousComponentPath(directory: string, prefix: string | null = null): void {
+    const engine = this.engine as CompilerCapableEngine;
+    if (typeof engine.registerAnonymousComponentPath !== 'function') {
+      throw new Error('The active view engine does not support anonymous component paths.');
+    }
+    engine.registerAnonymousComponentPath(directory, prefix);
+  }
+
+  /**
+   * Register a view namespace for `ns::name` style resolution, used by
+   * packages for both views and `pkg::component` tags.
+   * Laravel: View::addNamespace('pkg', __DIR__.'/resources/views')
+   */
+  addNamespace(namespace: string, hints: string | string[]): void {
+    const dirs = Array.isArray(hints) ? hints : [hints];
+    this.namespaces.set(namespace, [...(this.namespaces.get(namespace) ?? []), ...dirs]);
+  }
+
+  /** Replace the hint paths registered for a view namespace. */
+  replaceNamespace(namespace: string, hints: string | string[]): void {
+    this.namespaces.set(namespace, Array.isArray(hints) ? hints : [hints]);
+  }
+
+  /** Registered view namespaces (introspection / tests). */
+  getNamespaces(): Record<string, string[]> {
+    return Object.fromEntries(this.namespaces);
+  }
+
+  /**
    * Register a view composer, called every time a matching view renders.
    * Patterns support the `*` wildcard: `View.composer('posts.*', fn)`.
    * Laravel: View::composer(['posts.*'], fn)
-   */
-  composer(views: string | string[], callback: ViewComposerCallback): void {
+   */ composer(views: string | string[], callback: ViewComposerCallback): void {
     this.composers.push({ patterns: Array.isArray(views) ? views : [views], callback });
   }
 
@@ -215,20 +290,32 @@ export class ViewFactory implements ViewResolver {
    * 'welcome'        -> {path}/welcome.html
    * 'layouts.app'   -> {path}/layouts/app.html
    * 'emails.invoice' -> {path}/emails/invoice.html
+   * 'pkg::banner'    -> {pkg hint path}/banner.html (via addNamespace)
    *
    * Implements ViewResolver so engines can use it for @include, @extends,
    * @each and @component resolution.
    */
   findView(name: string): string {
+    const separator = name.indexOf('::');
+    if (separator !== -1) {
+      const namespace = name.slice(0, separator);
+      const relativePath = name.slice(separator + 2).replace(/\./g, '/');
+      for (const basePath of this.namespaces.get(namespace) ?? []) {
+        const found = this.firstExisting(basePath, relativePath);
+        if (found) {
+          return found;
+        }
+      }
+      throw new Error(`View [${name}] not found. No hints registered for namespace [${namespace}].`);
+    }
+
     // Convert dot notation to directory separator
     const relativePath = name.replace(/\./g, '/');
 
     for (const basePath of this.paths) {
-      for (const ext of this.extensions) {
-        const fullPath = join(basePath, relativePath + ext);
-        if (existsSync(fullPath)) {
-          return fullPath;
-        }
+      const found = this.firstExisting(basePath, relativePath);
+      if (found) {
+        return found;
       }
     }
 
@@ -236,6 +323,25 @@ export class ViewFactory implements ViewResolver {
       `View [${name}] not found. Searched in: ${this.paths.join(', ')} ` +
         `with extensions: ${this.extensions.join(', ')}`
     );
+  }
+
+  /** Like findView, but answers null instead of throwing. */
+  findViewOrNull(name: string): string | null {
+    try {
+      return this.findView(name);
+    } catch {
+      return null;
+    }
+  }
+
+  protected firstExisting(basePath: string, relativePath: string): string | null {
+    for (const ext of this.extensions) {
+      const fullPath = join(basePath, relativePath + ext);
+      if (existsSync(fullPath)) {
+        return fullPath;
+      }
+    }
+    return null;
   }
 
   /**

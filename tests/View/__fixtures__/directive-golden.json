@@ -1,0 +1,979 @@
+{
+  "echo-escape": {
+    "source": "A {{ name }} B {!! html !!} C @{{ client }} D {{{ legacy }}}",
+    "ast": [
+      {
+        "type": "text",
+        "value": "A "
+      },
+      {
+        "type": "echo",
+        "expr": "name",
+        "escape": true
+      },
+      {
+        "type": "text",
+        "value": " B "
+      },
+      {
+        "type": "echo",
+        "expr": "html",
+        "escape": false
+      },
+      {
+        "type": "text",
+        "value": " C "
+      },
+      {
+        "type": "text",
+        "value": "{{"
+      },
+      {
+        "type": "text",
+        "value": " client }} D "
+      },
+      {
+        "type": "echo",
+        "expr": "legacy",
+        "escape": false
+      }
+    ]
+  },
+  "comments": {
+    "source": "a{{-- hidden {{ x }} --}}b",
+    "ast": [
+      {
+        "type": "text",
+        "value": "a"
+      },
+      {
+        "type": "text",
+        "value": "b"
+      }
+    ]
+  },
+  "verbatim-nested": {
+    "source": "@verbatim {{ a }} @if(x) @endverbatim after",
+    "ast": [
+      {
+        "type": "text",
+        "value": " {{ a }} @if(x) "
+      },
+      {
+        "type": "text",
+        "value": " after"
+      }
+    ]
+  },
+  "escaped-directive": {
+    "source": "\\@auth(x) @@guest plain@mail.com",
+    "ast": [
+      {
+        "type": "text",
+        "value": "@"
+      },
+      {
+        "type": "text",
+        "value": "auth(x) @"
+      },
+      {
+        "type": "text",
+        "value": "guest plain"
+      },
+      {
+        "type": "directive",
+        "name": "mail"
+      },
+      {
+        "type": "text",
+        "value": ".com"
+      }
+    ]
+  },
+  "unless-else": {
+    "source": "@unless($admin)G@else H@endunless",
+    "ast": [
+      {
+        "type": "if",
+        "branches": [
+          {
+            "test": "!($admin)",
+            "body": [
+              {
+                "type": "text",
+                "value": "G"
+              }
+            ]
+          },
+          {
+            "test": null,
+            "body": [
+              {
+                "type": "text",
+                "value": " H"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "isset-chain": {
+    "source": "@isset(a, b)X@else Y@endisset",
+    "ast": [
+      {
+        "type": "if",
+        "branches": [
+          {
+            "test": "isset(a) && isset(b)",
+            "body": [
+              {
+                "type": "text",
+                "value": "X"
+              }
+            ]
+          },
+          {
+            "test": null,
+            "body": [
+              {
+                "type": "text",
+                "value": " Y"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "empty-fallback": {
+    "source": "@empty(items)None@else{{ count(items) }}@endempty",
+    "ast": [
+      {
+        "type": "if",
+        "branches": [
+          {
+            "test": "empty(items)",
+            "body": [
+              {
+                "type": "text",
+                "value": "None"
+              }
+            ]
+          },
+          {
+            "test": null,
+            "body": [
+              {
+                "type": "echo",
+                "expr": "count(items)",
+                "escape": true
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "auth-guard-nested": {
+    "source": "@auth('api')@if(a)1@endif@elseauth B@else G@endauth",
+    "ast": [
+      {
+        "type": "block",
+        "label": "auth",
+        "branches": [
+          {
+            "test": {
+              "kind": "auth",
+              "guest": false,
+              "guard": "'api'"
+            },
+            "body": [
+              {
+                "type": "if",
+                "branches": [
+                  {
+                    "test": "a",
+                    "body": [
+                      {
+                        "type": "text",
+                        "value": "1"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "test": {
+              "kind": "auth",
+              "guest": false
+            },
+            "body": [
+              {
+                "type": "text",
+                "value": " B"
+              }
+            ]
+          },
+          {
+            "test": null,
+            "body": [
+              {
+                "type": "text",
+                "value": " G"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "guest-simple": {
+    "source": "@guest G@endguest",
+    "ast": [
+      {
+        "type": "block",
+        "label": "guest",
+        "branches": [
+          {
+            "test": {
+              "kind": "auth",
+              "guest": true
+            },
+            "body": [
+              {
+                "type": "text",
+                "value": " G"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "can-elsecan": {
+    "source": "@can('update', $post)U@elsecan('view')V@else X@endcan",
+    "ast": [
+      {
+        "type": "block",
+        "label": "can",
+        "branches": [
+          {
+            "test": {
+              "kind": "can",
+              "mode": "can",
+              "ability": "'update'",
+              "args": "$post"
+            },
+            "body": [
+              {
+                "type": "text",
+                "value": "U"
+              }
+            ]
+          },
+          {
+            "test": {
+              "kind": "can",
+              "mode": "can",
+              "ability": "'view'"
+            },
+            "body": [
+              {
+                "type": "text",
+                "value": "V"
+              }
+            ]
+          },
+          {
+            "test": null,
+            "body": [
+              {
+                "type": "text",
+                "value": " X"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "canany-args": {
+    "source": "@canany(['activate', 'destroy'], $model)Y@else N@endcanany",
+    "ast": [
+      {
+        "type": "block",
+        "label": "canany",
+        "branches": [
+          {
+            "test": {
+              "kind": "can",
+              "mode": "canany",
+              "ability": "['activate', 'destroy']",
+              "args": "$model"
+            },
+            "body": [
+              {
+                "type": "text",
+                "value": "Y"
+              }
+            ]
+          },
+          {
+            "test": null,
+            "body": [
+              {
+                "type": "text",
+                "value": " N"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cannot-block": {
+    "source": "@cannot('delete', $post)D@endcannot",
+    "ast": [
+      {
+        "type": "block",
+        "label": "cannot",
+        "branches": [
+          {
+            "test": {
+              "kind": "can",
+              "mode": "cannot",
+              "ability": "'delete'",
+              "args": "$post"
+            },
+            "body": [
+              {
+                "type": "text",
+                "value": "D"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "env-chain": {
+    "source": "@env('production', 'local')P@else S@endenv",
+    "ast": [
+      {
+        "type": "block",
+        "label": "env",
+        "branches": [
+          {
+            "test": {
+              "kind": "env",
+              "environments": "'production', 'local'"
+            },
+            "body": [
+              {
+                "type": "text",
+                "value": "P"
+              }
+            ]
+          },
+          {
+            "test": null,
+            "body": [
+              {
+                "type": "text",
+                "value": " S"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "production-block": {
+    "source": "@production PR@endproduction",
+    "ast": [
+      {
+        "type": "block",
+        "label": "production",
+        "branches": [
+          {
+            "test": {
+              "kind": "env",
+              "environments": "'production'"
+            },
+            "body": [
+              {
+                "type": "text",
+                "value": " PR"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "hassection-else": {
+    "source": "@hasSection('nav')Y@else N@endif",
+    "ast": [
+      {
+        "type": "sectionCheck",
+        "name": "'nav'",
+        "missing": false,
+        "body": [
+          {
+            "type": "text",
+            "value": "Y"
+          }
+        ],
+        "else": [
+          {
+            "type": "text",
+            "value": " N"
+          }
+        ]
+      }
+    ]
+  },
+  "sectionmissing": {
+    "source": "@sectionMissing('foot')M@endif",
+    "ast": [
+      {
+        "type": "sectionCheck",
+        "name": "'foot'",
+        "missing": true,
+        "body": [
+          {
+            "type": "text",
+            "value": "M"
+          }
+        ]
+      }
+    ]
+  },
+  "pushonce-prepend": {
+    "source": "@pushOnce('scripts', 'chart')<script>c</script>@endpushOnce@prepend('head')<meta>@endprepend",
+    "ast": [
+      {
+        "type": "push",
+        "stack": "'scripts'",
+        "body": [
+          {
+            "type": "text",
+            "value": "<script>c</script>"
+          }
+        ],
+        "mode": "push",
+        "once": true,
+        "onceId": "'chart'"
+      },
+      {
+        "type": "push",
+        "stack": "'head'",
+        "body": [
+          {
+            "type": "text",
+            "value": "<meta>"
+          }
+        ],
+        "mode": "prepend",
+        "once": false
+      }
+    ]
+  },
+  "include-family": {
+    "source": "@includeWhen($auth, 'partials.a', ['x' => 1])@includeUnless($guest, 'partials.b')@includeFirst(['a', 'b'], $data)",
+    "ast": [
+      {
+        "type": "include",
+        "view": "'partials.a'",
+        "data": "['x' => 1]",
+        "mode": "when",
+        "condition": "$auth"
+      },
+      {
+        "type": "include",
+        "view": "'partials.b'",
+        "mode": "unless",
+        "condition": "$guest"
+      },
+      {
+        "type": "includeFirst",
+        "views": "['a', 'b']",
+        "data": "$data"
+      }
+    ]
+  },
+  "error-bag": {
+    "source": "@error('email', 'login')<i>{{ $message }}</i>@enderror",
+    "ast": [
+      {
+        "type": "error",
+        "field": "'email'",
+        "bag": "'login'",
+        "body": [
+          {
+            "type": "text",
+            "value": "<i>"
+          },
+          {
+            "type": "echo",
+            "expr": "$message",
+            "escape": true
+          },
+          {
+            "type": "text",
+            "value": "</i>"
+          }
+        ]
+      }
+    ]
+  },
+  "session-block": {
+    "source": "@session('status')<div>{{ $value }}</div>@endsession",
+    "ast": [
+      {
+        "type": "block",
+        "label": "session",
+        "branches": [
+          {
+            "test": {
+              "kind": "session",
+              "key": "'status'"
+            },
+            "body": [
+              {
+                "type": "text",
+                "value": "<div>"
+              },
+              {
+                "type": "echo",
+                "expr": "$value",
+                "escape": true
+              },
+              {
+                "type": "text",
+                "value": "</div>"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "context-block": {
+    "source": "@context('request.id'){{$value}}@endcontext",
+    "ast": [
+      {
+        "type": "block",
+        "label": "context",
+        "branches": [
+          {
+            "test": {
+              "kind": "context",
+              "key": "'request.id'"
+            },
+            "body": [
+              {
+                "type": "echo",
+                "expr": "$value",
+                "escape": true
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "fragment-block": {
+    "source": "@fragment('cart', ['full' => true])<p>total</p>@endfragment",
+    "ast": [
+      {
+        "type": "fragment",
+        "name": "'cart'",
+        "data": "['full' => true]",
+        "body": [
+          {
+            "type": "text",
+            "value": "<p>total</p>"
+          }
+        ]
+      }
+    ]
+  },
+  "use-alias": {
+    "source": "@use('App.Ensembles.Post', 'Post')",
+    "ast": [
+      {
+        "type": "use",
+        "entries": [
+          {
+            "source": "'App.Ensembles.Post'",
+            "alias": "'Post'"
+          }
+        ]
+      }
+    ]
+  },
+  "use-array": {
+    "source": "@use(['App.Support.Str', 'App.Ensembles.User' => 'Account'])",
+    "ast": [
+      {
+        "type": "use",
+        "entries": [
+          {
+            "source": "'App.Support.Str'"
+          },
+          {
+            "source": "'App.Ensembles.User'",
+            "alias": "'Account'"
+          }
+        ]
+      }
+    ]
+  },
+  "flag-attributes": {
+    "source": "@checked($on) @selected($on) @disabled(!$on) @readonly($on) @required($on)",
+    "ast": [
+      {
+        "type": "flag",
+        "attribute": "checked",
+        "expr": "$on"
+      },
+      {
+        "type": "text",
+        "value": " "
+      },
+      {
+        "type": "flag",
+        "attribute": "selected",
+        "expr": "$on"
+      },
+      {
+        "type": "text",
+        "value": " "
+      },
+      {
+        "type": "flag",
+        "attribute": "disabled",
+        "expr": "!$on"
+      },
+      {
+        "type": "text",
+        "value": " "
+      },
+      {
+        "type": "flag",
+        "attribute": "readonly",
+        "expr": "$on"
+      },
+      {
+        "type": "text",
+        "value": " "
+      },
+      {
+        "type": "flag",
+        "attribute": "required",
+        "expr": "$on"
+      }
+    ]
+  },
+  "aware-directive": {
+    "source": "@aware(['type', 'tone' => 'warm'])",
+    "ast": [
+      {
+        "type": "aware",
+        "expr": "['type', 'tone' => 'warm']"
+      }
+    ]
+  },
+  "js-json-echo": {
+    "source": "@js($config)@json($user)",
+    "ast": [
+      {
+        "type": "js",
+        "expr": "$config"
+      },
+      {
+        "type": "json",
+        "expr": "$user"
+      }
+    ]
+  },
+  "csrf-method": {
+    "source": "@csrf@method(\"PUT\")",
+    "ast": [
+      {
+        "type": "csrf"
+      },
+      {
+        "type": "method",
+        "expr": "\"PUT\""
+      }
+    ]
+  },
+  "lang-choice": {
+    "source": "@lang('messages.hi', ['name' => $n])@choice('apples', $count)",
+    "ast": [
+      {
+        "type": "lang",
+        "expr": "'messages.hi'",
+        "replace": "['name' => $n]"
+      },
+      {
+        "type": "choice",
+        "expr": "'apples'",
+        "number": "$count"
+      }
+    ]
+  },
+  "class-style-attr": {
+    "source": "@class(['btn', 'btn-lg' => $lg])@style(['color' => $c])",
+    "ast": [
+      {
+        "type": "attrJoin",
+        "helper": "class",
+        "expr": "['btn', 'btn-lg' => $lg]"
+      },
+      {
+        "type": "attrJoin",
+        "helper": "style",
+        "expr": "['color' => $c]"
+      }
+    ]
+  },
+  "inline-php": {
+    "source": "@php($total = 1)@php $x = 2 @endphp",
+    "ast": [
+      {
+        "type": "php",
+        "statements": [
+          "$total = 1"
+        ]
+      },
+      {
+        "type": "php",
+        "statements": [
+          "$x = 2"
+        ]
+      }
+    ]
+  },
+  "component-tag-rich": {
+    "source": "<x-alert type=\"error\" :count=\"$posts\" @click=\"go()\" ::data-x=\"1\" disabled>{{ name }}</x-alert>",
+    "ast": [
+      {
+        "type": "componentTag",
+        "name": "alert",
+        "line": 1,
+        "attrs": [
+          {
+            "name": "type",
+            "mode": "static",
+            "value": "error"
+          },
+          {
+            "name": "count",
+            "mode": "bound",
+            "expr": "$posts"
+          },
+          {
+            "name": "@click",
+            "mode": "static",
+            "value": "go()"
+          },
+          {
+            "name": ":data-x",
+            "mode": "static",
+            "value": "1"
+          },
+          {
+            "name": "disabled",
+            "mode": "bool"
+          }
+        ],
+        "slots": [],
+        "body": [
+          {
+            "type": "echo",
+            "expr": "name",
+            "escape": true
+          }
+        ]
+      }
+    ]
+  },
+  "component-slot-tag": {
+    "source": "<x-card><x-slot:footer>F</x-slot>B</x-card>",
+    "ast": [
+      {
+        "type": "componentTag",
+        "name": "card",
+        "line": 1,
+        "attrs": [],
+        "slots": [
+          {
+            "name": "footer",
+            "attrs": [],
+            "body": [
+              {
+                "type": "text",
+                "value": "F"
+              }
+            ]
+          }
+        ],
+        "body": [
+          {
+            "type": "text",
+            "value": "B"
+          }
+        ]
+      }
+    ]
+  },
+  "component-self-closing-nested": {
+    "source": "<div><x-ui.button label=\"Go\" /><x-dynamic-component :component=\"which\">S</x-dynamic-component></div>",
+    "ast": [
+      {
+        "type": "text",
+        "value": "<div>"
+      },
+      {
+        "type": "componentTag",
+        "name": "ui.button",
+        "line": 1,
+        "attrs": [
+          {
+            "name": "label",
+            "mode": "static",
+            "value": "Go"
+          }
+        ],
+        "slots": [],
+        "body": []
+      },
+      {
+        "type": "componentTag",
+        "name": "dynamic-component",
+        "line": 1,
+        "attrs": [
+          {
+            "name": "component",
+            "mode": "bound",
+            "expr": "which"
+          }
+        ],
+        "slots": [],
+        "body": [
+          {
+            "type": "text",
+            "value": "S"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "value": "</div>"
+      }
+    ]
+  },
+  "block-in-tag": {
+    "source": "@if($a)<x-alert>@foreach(items as i){{ i }}@endforeach</x-alert>@endif",
+    "ast": [
+      {
+        "type": "if",
+        "branches": [
+          {
+            "test": "$a",
+            "body": [
+              {
+                "type": "componentTag",
+                "name": "alert",
+                "line": 1,
+                "attrs": [],
+                "slots": [],
+                "body": [
+                  {
+                    "type": "foreach",
+                    "source": "items",
+                    "value": "i",
+                    "body": [
+                      {
+                        "type": "echo",
+                        "expr": "i",
+                        "escape": true
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "component-directive-slot": {
+    "source": "@component('panels.flat')@slot('title')T@endslot body@endcomponent",
+    "ast": [
+      {
+        "type": "component",
+        "view": "'panels.flat'",
+        "slots": [
+          {
+            "name": "'title'",
+            "body": [
+              {
+                "type": "text",
+                "value": "T"
+              }
+            ]
+          }
+        ],
+        "body": [
+          {
+            "type": "text",
+            "value": " body"
+          }
+        ]
+      }
+    ]
+  },
+  "once-block": {
+    "source": "@once('hero')H@endonce",
+    "ast": [
+      {
+        "type": "once",
+        "id": "0",
+        "name": "'hero'",
+        "body": [
+          {
+            "type": "text",
+            "value": "H"
+          }
+        ]
+      }
+    ]
+  },
+  "extends-yield": {
+    "source": "@extends('layouts.app', ['a' => 1])@yield('title', 'T')@stack('scripts')",
+    "ast": [
+      {
+        "type": "extends",
+        "view": "'layouts.app'",
+        "data": "['a' => 1]"
+      },
+      {
+        "type": "yield",
+        "name": "'title'",
+        "default": "'T'"
+      },
+      {
+        "type": "stack",
+        "name": "'scripts'"
+      }
+    ]
+  }
+}

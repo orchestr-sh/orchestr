@@ -18,10 +18,24 @@ import type { TemplateAst } from './Ast';
 interface CachePayload {
   hash: string;
   ast: TemplateAst;
+  /**
+   * Content hashes of files/registrations this template references (component
+   * views, includes, the directive+component registry signature). An entry
+   * whose dependencies no longer match is treated as a miss.
+   */
+  deps?: Record<string, string>;
 }
 
 function hashOf(content: string): string {
   return createHash('sha256').update(content).digest('hex');
+}
+
+function sameDeps(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) {
+    return false;
+  }
+  return keys.every((key) => a[key] === b[key]);
 }
 
 export class ViewCache {
@@ -38,10 +52,15 @@ export class ViewCache {
   }
 
   /**
-   * Read a cached AST for `viewPath`, or null when there is no entry or the
-   * source hash no longer matches (invalidation on file change).
+   * Read a cached AST for `viewPath`, or null when there is no entry, the
+   * source hash no longer matches, or `depsValidator` reports that the
+   * referenced component/directive files changed since compilation.
    */
-  get(viewPath: string, source: string): TemplateAst | null {
+  get(
+    viewPath: string,
+    source: string,
+    depsValidator?: (ast: TemplateAst) => Record<string, string>
+  ): TemplateAst | null {
     const file = this.pathFor(viewPath);
     if (!existsSync(file)) {
       return null;
@@ -52,6 +71,12 @@ export class ViewCache {
       if (payload.hash !== hashOf(source) || !Array.isArray(payload.ast)) {
         return null;
       }
+      if (depsValidator) {
+        const stored = payload.deps ?? {};
+        if (!sameDeps(stored, depsValidator(payload.ast))) {
+          return null;
+        }
+      }
       return payload.ast;
     } catch {
       // Corrupt or unreadable entry: treat as a miss; store() will overwrite.
@@ -59,8 +84,8 @@ export class ViewCache {
     }
   }
 
-  /** Persist the compiled AST for a view path. */
-  put(viewPath: string, source: string, ast: TemplateAst): void {
+  /** Persist the compiled AST (and its dependency hashes) for a view path. */
+  put(viewPath: string, source: string, ast: TemplateAst, deps?: Record<string, string>): void {
     if (!existsSync(this.dir)) {
       try {
         mkdirSync(this.dir, { recursive: true });
@@ -69,7 +94,7 @@ export class ViewCache {
       }
     }
 
-    const payload: CachePayload = { hash: hashOf(source), ast };
+    const payload: CachePayload = deps ? { hash: hashOf(source), ast, deps } : { hash: hashOf(source), ast };
     try {
       writeFileSync(this.pathFor(viewPath), JSON.stringify(payload), 'utf8');
     } catch {

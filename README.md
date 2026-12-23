@@ -6564,6 +6564,99 @@ Extend it from a child template (`resources/views/welcome.html`):
 @endsection
 ```
 
+### More Directives
+
+Beyond the control-flow basics, the compiler covers Laravel's everyday directive surface:
+
+```html
+@unless(user.isAdmin) ... @else ... @endunless
+@isset(a, b) ... @endisset          @empty(items) ... @endempty
+@auth('web') ... @else ... @endauth  @guest ... @endguest
+@can('update', post) ... @elsecan('view') ... @else ... @endcan
+@cannot('delete', post) ... @endcannot   @canany(['view', 'publish']) ... @endcanany
+@env('local', 'staging') ... @endenv     @production ... @endproduction
+@session('status') {{ $value }} @endsession   @context('request.id') ... @endcontext
+@hasSection('nav') ... @endif          @sectionMissing('foot') ... @endif
+@pushOnce('scripts', 'chart') ... @endpushOnce  @prepend('head') ... @endprepend
+@includeIf('partials.optional')  @includeWhen(show, 'partials.box')
+@includeUnless(admin, 'partials.guest')  @includeFirst(['admin.alert', 'alert'])
+@error('email', 'login') <p>{{ $message }}</p> @enderror
+@fragment('cart-lines') <ul>...</ul> @endfragment
+@verbatim  client-side {{ braces }} survive  @endverbatim
+@php(total = items.length)  @php ... @endphp
+@use('App.Ensembles.Post')   @use('App.Support.Str', 'Text')
+@aware(['type', 'tone' => 'warm'])
+@json(data)  @js(clientConfig)  @class(['btn', 'btn-lg' => large])  @style({ color: accent })
+@checked(on) @selected(on) @disabled(off) @readonly(on) @required(on)
+@lang('messages.hello')  @choice('apples', count)  @csrf  @method('PUT')
+```
+
+`\@directive`, `@@directive`, and `@{{ }}` escape exactly as in Blade, and
+unterminated blocks fail compilation with the offending line number.
+
+### Components
+
+Blade-style `<x-...>` components are supported end to end:
+
+```html
+<x-alert type="error" :count="items.length" class="mb-4">
+  Boom
+  <x-slot name="footer">
+    <button>Dismiss</button>
+  </x-slot>
+</x-alert>
+
+<x-dynamic-component :component="which" />
+```
+
+- **Anonymous components** live in `resources/views/components/` (dot names
+  map to directories: `<x-ui.button>` → `components/ui/button.html`, with
+  `index.html` fallbacks). Inside the view, `@props(['type' => 'info'])`
+  declares props with defaults; everything else lands in `$attributes`.
+- **Class components** extend `Component`, bind matching attributes to
+  constructor parameters through the service container, expose public fields
+  and methods to the view via `data()`, and may opt out with
+  `shouldRender()`:
+
+  ```typescript
+  import { Component } from '@orchestr-sh/orchestr';
+
+  class Alert extends Component {
+    type: string;
+    constructor(type: string = 'info') {
+      super();
+      this.type = type;
+    }
+    render() {
+      return 'components.alert'; // view name, inline Blade source, or HtmlString
+    }
+  }
+
+  View.component('alert', Alert); // resources/views/components/alert.html
+  ```
+
+- **Registration helpers**: `View.component(alias, target)` (class, view name,
+  or inline markup string), `View.components({...})`,
+  `View.componentNamespace('shop', '/path/components')` and
+  `View.anonymousComponentPath(dir)` for package components
+  (`<x-shop::banner>`), plus `View.addNamespace('pkg', dir)` for
+  `pkg::view` names in both views and components.
+- **Attribute handling**: bare names render as `attr="attr"`, `:prop="expr"`
+  binds an evaluated value, `@event="handler"` and `::literal="1"` pass
+  through, `{{ $attributes }}` spreads the parent bag, and `key` is reserved.
+- **The attributes bag**: `{{ $attributes->merge({ class: 'rounded' }) }}`
+  combines classes defaults-first, with `class()`, `style()`, `only()`,
+  `except()`, `get()`, and `has()` available on `ComponentAttributeBag`.
+- **Slots**: the tag body renders as `$slot`, `<x-slot name="footer">` (or
+  the `<x-slot:footer>` shorthand) fills named slots; slots always render in
+  the parent scope, so component data and attributes never leak into them.
+- **`@aware(['type'])`** reads variables from the enclosing component stack.
+
+Compiled view caches track the component and include files each template
+references (plus the directive/component registration state), so editing a
+shared component file transparently recompiles every view that uses it.
+Rendering single fragments is available through `await view.fragment('name')`.
+
 ### Response Integration
 
 ```typescript
@@ -6647,7 +6740,7 @@ npx orchestr deploy:rollback              # point the project back to the previo
 - ✅ Log Context (`Context` facade / `context()` helper - async-scoped repository with Laravel's normal + hidden bag operations, one log processor merging context into every record, `scope()` restoration across return/throw/reject, per-request context in the HTTP kernel, and queued-job context hydration + flush)
 - ✅ Cache System (Tags, Locks, Flexible Caching, Redis store, Cache events)
 - ✅ Task Scheduling (cron parser, closures/commands/jobs/shell, overlap & one-server cache locks)
-- ✅ View System (Templates, Layouts, Directives)
+- ✅ View System (Templates, Layouts, Directives, Blade Components - class/anonymous/inline/dynamic/namespaced tags with slots, attribute bags, `@props`/`@aware`, fragment rendering and dependency-tracked view caching)
 - ✅ Soft Deletes
 - ✅ Attribute Casting
 - ✅ Password Hashing (scrypt default, bcrypt/argon2 optional, needsRehash)
