@@ -7,6 +7,7 @@
 export { Config } from './Config';
 export { DB } from './DB';
 export { Route } from './Route';
+export { URL } from './URL';
 export { Event, EventFake } from './Event';
 export { Queue } from './Queue';
 export { Bus } from './Bus';

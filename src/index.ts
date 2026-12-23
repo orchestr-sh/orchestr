@@ -108,7 +108,14 @@ export { Action } from './Routing/Action';
 export { RouteResolver } from './Routing/RouteResolver';
 export type { RouteBinder, ActionReflection } from './Routing/RouteResolver';
 export { UrlGenerator } from './Routing/UrlGenerator';
-export type { RouteUrlParameters, UrlSigningKeyResolver } from './Routing/UrlGenerator';
+export type {
+  RouteUrlParameters,
+  UrlSigningKeyResolver,
+  UrlGeneratorOptions,
+  UrlGeneratorAction,
+} from './Routing/UrlGenerator';
+export { Uri, UriQueryString, parseQueryString, buildQueryString } from './Support/Uri';
+export type { UriInput, UriUrlGenerator } from './Support/Uri';
 export { RouteCache, ROUTE_CACHE_VERSION } from './Routing/RouteCache';
 export type { CachedRoute, CachedRouteCollection } from './Routing/RouteCache';
 export { buildResourceRoutes } from './Routing/ResourceRegistrar';
@@ -139,6 +146,7 @@ export { Notification as NotificationFacade } from './Facades/Notification';
 export { Broadcast as BroadcastFacade } from './Facades/Broadcast';
 export { Http as HttpFacade } from './Facades/Http';
 export { Context } from './Facades/Context';
+export { URL } from './Facades/URL';
 
 // Helpers
 export {
@@ -150,6 +158,12 @@ export {
   lang_path,
   view,
   route,
+  url,
+  query,
+  secure_url,
+  asset,
+  secure_asset,
+  action,
   str,
   arr,
   __,

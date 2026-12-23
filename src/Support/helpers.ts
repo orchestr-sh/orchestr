@@ -232,6 +232,90 @@ export function route(name: string, parameters?: RouteUrlParameters): string {
 }
 
 /**
+ * The subset of the router's UrlGenerator the URL helpers drive, declared
+ * structurally so this module keeps its no- Routing- import rule
+ */
+interface UrlGeneratorHelper {
+  to(path: string, extra?: any, secure?: boolean | null): string;
+  secure(path: string, parameters?: any): string;
+  asset(path: string, secure?: boolean | null): string;
+  secureAsset(path: string): string;
+  query(path: string, query?: Record<string, any>, extra?: any, secure?: boolean | null): string;
+  action(action: any, parameters?: any, absolute?: boolean): string;
+  forceRootUrl(root: string | null): void;
+  forceScheme(scheme: string | null): void;
+}
+
+/**
+ * Resolve the URL generator through the router (registered by the routing
+ * layer exactly like Laravel's `url` container binding)
+ */
+function urlGenerator(): UrlGeneratorHelper {
+  if (!globalApp) {
+    throw new Error('Application not initialized. Call setGlobalApp() first.');
+  }
+
+  const router = globalApp.make<{ getUrlGenerator: () => UrlGeneratorHelper }>('router');
+  return router.getUrlGenerator();
+}
+
+/**
+ * Generate an absolute URL to the given path, or fetch the generator itself.
+ * Laravel: url('/foo') / url()->to('/foo')
+ */
+export function url(): UrlGeneratorHelper;
+export function url(path: string, extra?: any, secure?: boolean | null): string;
+export function url(path?: string, extra: any = [], secure: boolean | null = null): string | UrlGeneratorHelper {
+  const generator = urlGenerator();
+  return path === undefined || path === null ? generator : generator.to(path, extra, secure);
+}
+
+/**
+ * Generate an absolute URL with the given query parameters.
+ * Laravel: query('/users', ['page' => 2])
+ */
+export function query(
+  path: string,
+  parameters: Record<string, any> = {},
+  extra: any = [],
+  secure: boolean | null = null
+): string {
+  return urlGenerator().query(path, parameters, extra, secure);
+}
+
+/**
+ * Generate a secure (https) URL to the given path.
+ * Laravel: secure_url('/foo')
+ */
+export function secure_url(path: string, parameters: any = []): string {
+  return urlGenerator().secure(path, parameters);
+}
+
+/**
+ * Generate the URL to an application asset.
+ * Laravel: asset('img/photo.jpg')
+ */
+export function asset(path: string, secure?: boolean | null): string {
+  return urlGenerator().asset(path, secure ?? null);
+}
+
+/**
+ * Generate the URL to a secure asset.
+ * Laravel: secure_asset('img/photo.jpg')
+ */
+export function secure_asset(path: string): string {
+  return urlGenerator().secureAsset(path);
+}
+
+/**
+ * Generate the URL for a controller action.
+ * Laravel: action([UserController::class, 'index'])
+ */
+export function action(actionReference: any, parameters: any = [], absolute: boolean = true): string {
+  return urlGenerator().action(actionReference, parameters, absolute);
+}
+
+/**
  * Access the current request's session.
  * Laravel: session() / session('key') / session(['key' => 'value'])
  *
