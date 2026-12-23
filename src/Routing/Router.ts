@@ -1,43 +1,42 @@
 import { AsyncLocalStorage } from 'async_hooks';
 import type { Config as ConfigClass } from '@/Foundation/Config/Config';
 import type { Handler } from '@/Foundation/Exceptions';
-import type { ViewFactory } from '@/View/ViewFactory';
 import { Ensemble } from '@/Database/Ensemble/Ensemble';
 import { Application } from '@/Foundation/Application';
-import { NotFoundHttpException, resolveExceptionHandler } from '@/Foundation/Exceptions';
+import { ModelNotFoundException, NotFoundHttpException, resolveExceptionHandler } from '@/Foundation/Exceptions';
 import { Uri } from '@/Support/Uri';
 import { View } from '@/View/View';
 import type { Middleware, MiddlewareArgument } from './Pipeline';
+import type { MergedGroupAttributes, RouteGroupAttributes } from './RouteGroup';
+import { RedirectController } from './Controllers/RedirectController';
+import { ViewController } from './Controllers/ViewController';
 import { Pipeline } from './Pipeline';
 import { Request } from './Request';
-import { buildResourceRoutes, ResourceOptions } from './ResourceRegistrar';
+import {
+  buildResourceRoutes,
+  buildSingletonRoutes,
+  defaultTrashedActions,
+  ResourceOptions,
+  ResourceRouteDefinition,
+} from './ResourceRegistrar';
 import { Response } from './Response';
-import { RedirectResponse } from './Responses/RedirectResponse';
 import { ResponseObject } from './Responses/ResponseObject';
-import { Route, HttpMethod, RouteAction } from './Route';
+import { Route, HttpMethod, RouteAction, ResourceController } from './Route';
+import { mergeGroupAttributes } from './RouteGroup';
+import { RouteRegistrar } from './RouteRegistrar';
 import { RouteResolver, RouteBinder } from './RouteResolver';
 import { RouteUrlParameters, UrlGenerator } from './UrlGenerator';
 
-/**
- * Route group attributes
- */
-export interface RouteGroupAttributes {
-  prefix?: string;
-  middleware?: MiddlewareArgument | MiddlewareArgument[];
-  namespace?: string;
-  /** Dot-joined prefix applied to every name given to routes in the group */
-  name?: string;
-  /** Host constraint every route in the group must satisfy */
-  domain?: string;
-  /** Apply scoped model binding to every route registered in the group */
-  scopeBindings?: boolean;
-}
+export type { ResourceController } from './Route';
+export type { RouteGroupAttributes } from './RouteGroup';
 
 /**
- * A resource controller: either the class (called as [Class, 'action']) or a
- * container-bound name used with the 'Controller@action' string syntax
+ * Container bindings the framework ships for cacheable redirect/view routes.
+ * Laravel marks these actions with a leading backslash so group namespaces
+ * never rewrite them.
  */
-export type ResourceController = (new (...args: any[]) => any) | string;
+export const REDIRECT_CONTROLLER = '\\Orchestr\\Routing\\RedirectController';
+export const VIEW_CONTROLLER = '\\Orchestr\\Routing\\ViewController';
 
 /**
  * Per-dispatch context carried through the async call chain so concurrent
@@ -56,7 +55,7 @@ interface RequestContext {
 export class Router {
   private app: Application;
   private routes: Route[] = [];
-  private groupStack: RouteGroupAttributes[] = [];
+  private groupStack: MergedGroupAttributes[] = [];
   private namedRoutes: Map<string, Route> = new Map();
   private routeResolver: RouteResolver;
   private urlGenerator: UrlGenerator;
@@ -116,6 +115,22 @@ export class Router {
 
     if (!app.bound('url')) {
       app.instance('url', this.urlGenerator);
+    }
+
+    // Route::redirect()/Route::view() register cacheable controller-string
+    // actions (like Laravel's RedirectController/ViewController), so the
+    // container names they use ship with every router instance. The binding
+    // key drops the leading backslash the action keeps to mark these names as
+    // absolute, immune to group namespaces.
+    const redirectKey = REDIRECT_CONTROLLER.replace(/^\\+/, '');
+    const viewKey = VIEW_CONTROLLER.replace(/^\\+/, '');
+
+    if (!app.bound(redirectKey)) {
+      app.singleton(redirectKey, () => new RedirectController());
+    }
+
+    if (!app.bound(viewKey)) {
+      app.singleton(viewKey, () => new ViewController(app));
     }
   }
 
@@ -272,19 +287,30 @@ export class Router {
   }
 
   /**
+   * Register a new OPTIONS route
+   * Laravel: Route::options('/path', action)
+   */
+  options(uri: string, action: RouteAction): Route {
+    return this.addRoute(['OPTIONS'], uri, action);
+  }
+
+  /**
    * Register a new route responding to all verbs
    * Laravel: Route::any('/path', action)
    */
   any(uri: string, action: RouteAction): Route {
-    return this.addRoute(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'], uri, action);
+    return this.addRoute(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], uri, action);
   }
 
   /**
-   * Register a new route with the given methods
+   * Register a new route with the given methods (case-insensitive, like
+   * Laravel's match())
    * Laravel: Route::match(['get', 'post'], '/path', action)
    */
-  match(methods: HttpMethod[], uri: string, action: RouteAction): Route {
-    return this.addRoute(methods, uri, action);
+  match(methods: HttpMethod[] | string[], uri: string, action: RouteAction): Route {
+    const normalized = methods.map((method) => String(method).toUpperCase() as HttpMethod);
+
+    return this.addRoute(normalized, uri, action);
   }
 
   /**
@@ -305,7 +331,13 @@ export class Router {
    * Laravel: Route::resource('users', UserController::class)
    */
   resource(name: string, controller: ResourceController, options: ResourceOptions = {}): Route[] {
-    return this.registerResource(name, controller, options, false);
+    if (name.includes('/')) {
+      const [prefix, resource] = this.splitPrefixedResource(name);
+
+      return this.withAttributes({ prefix }, () => this.resource(resource, controller, options));
+    }
+
+    return this.registerResource(name, controller, options, { api: false, singleton: false });
   }
 
   /**
@@ -313,61 +345,242 @@ export class Router {
    * Laravel: Route::apiResource('users', UserController::class)
    */
   apiResource(name: string, controller: ResourceController, options: ResourceOptions = {}): Route[] {
-    return this.registerResource(name, controller, options, true);
+    if (name.includes('/')) {
+      const [prefix, resource] = this.splitPrefixedResource(name);
+
+      return this.withAttributes({ prefix }, () => this.apiResource(resource, controller, options));
+    }
+
+    return this.registerResource(name, controller, options, { api: true, singleton: false });
   }
 
   /**
-   * Turn one route-definition table into registrations (DRY: the seven
-   * actions are never hand-written twice)
+   * Register an array of resource controllers
+   * Laravel: Route::resources(['photos' => PhotoController::class, ...])
    */
-  private registerResource(
-    name: string,
-    controller: ResourceController,
-    options: ResourceOptions,
-    api: boolean
-  ): Route[] {
+  resources(resources: Record<string, ResourceController>, options: ResourceOptions = {}): Route[] {
     const routes: Route[] = [];
 
-    for (const definition of buildResourceRoutes(name, options, api)) {
-      const action =
-        typeof controller === 'string'
-          ? `${controller}@${definition.action}`
-          : ([controller, definition.action] as [any, string]);
-
-      const route = this.addRoute(definition.methods, definition.uri, action);
-      this.name(definition.name, route);
-      routes.push(route);
+    for (const [name, controller] of Object.entries(resources)) {
+      routes.push(...this.resource(name, controller, options));
     }
 
     return routes;
   }
 
   /**
-   * Register a route that renders a view
-   * Laravel: Route::view('/welcome', 'welcome', ['name' => 'Taylor'])
+   * Register an array of API resource controllers
+   * Laravel: Route::apiResources([...])
    */
-  view(uri: string, view: string, data: Record<string, any> = {}): Route {
-    return this.get(uri, () => {
-      // With the view system registered the action returns a View the router
-      // renders; otherwise respond with the built-in fallback page
-      if (this.app.bound('view')) {
-        return this.app.make<ViewFactory>('view').make(view, data);
-      }
+  apiResources(resources: Record<string, ResourceController>, options: ResourceOptions = {}): Route[] {
+    const routes: Route[] = [];
 
-      return new ResponseObject(
-        `<html><body><h1>View: ${view}</h1><pre>${JSON.stringify(data, null, 2)}</pre></body></html>`,
-        200,
-        { 'Content-Type': 'text/html' }
-      );
-    });
+    for (const [name, controller] of Object.entries(resources)) {
+      routes.push(...this.apiResource(name, controller, options));
+    }
+
+    return routes;
   }
 
   /**
-   * Register a redirect route
+   * Register an array of resource controllers whose models can be soft
+   * deleted: every generated item route accepts trashed bindings
+   * Laravel: Route::softDeletableResources(['pods' => PodController::class])
+   */
+  softDeletableResources(resources: Record<string, ResourceController>, options: ResourceOptions = {}): Route[] {
+    const routes: Route[] = [];
+
+    for (const [name, controller] of Object.entries(resources)) {
+      routes.push(...this.resource(name, controller, { ...options, trashed: options.trashed ?? true }));
+    }
+
+    return routes;
+  }
+
+  /**
+   * Register the singleton resource routes (no id parameter)
+   * Laravel: Route::singleton('avatar', AvatarController::class)
+   */
+  singleton(name: string, controller: ResourceController, options: ResourceOptions = {}): Route[] {
+    if (name.includes('/')) {
+      const [prefix, resource] = this.splitPrefixedResource(name);
+
+      return this.withAttributes({ prefix }, () => this.singleton(resource, controller, options));
+    }
+
+    return this.registerResource(name, controller, options, { api: false, singleton: true });
+  }
+
+  /**
+   * Register the API singleton routes (show/update, plus the creatable /
+   * destroyable extras)
+   * Laravel: Route::apiSingleton('avatar', AvatarController::class)
+   */
+  apiSingleton(name: string, controller: ResourceController, options: ResourceOptions = {}): Route[] {
+    if (name.includes('/')) {
+      const [prefix, resource] = this.splitPrefixedResource(name);
+
+      return this.withAttributes({ prefix }, () => this.apiSingleton(resource, controller, options));
+    }
+
+    return this.registerResource(name, controller, options, { api: true, singleton: true });
+  }
+
+  /**
+   * Register an array of singleton resource controllers
+   * Laravel: Route::singletons([...])
+   */
+  singletons(singletons: Record<string, ResourceController>, options: ResourceOptions = {}): Route[] {
+    const routes: Route[] = [];
+
+    for (const [name, controller] of Object.entries(singletons)) {
+      routes.push(...this.singleton(name, controller, options));
+    }
+
+    return routes;
+  }
+
+  /**
+   * Register an array of API singleton resource controllers
+   * Laravel: Route::apiSingletons([...])
+   */
+  apiSingletons(singletons: Record<string, ResourceController>, options: ResourceOptions = {}): Route[] {
+    const routes: Route[] = [];
+
+    for (const [name, controller] of Object.entries(singletons)) {
+      routes.push(...this.apiSingleton(name, controller, options));
+    }
+
+    return routes;
+  }
+
+  /**
+   * 'admin/users' registers under an 'admin' group prefix, like Laravel's
+   * ResourceRegistrar::prefixedResource()
+   */
+  private splitPrefixedResource(name: string): [string, string] {
+    const segments = name.split('/');
+    const prefix = segments.slice(0, -1).join('/');
+
+    return [prefix, segments[segments.length - 1]];
+  }
+
+  /**
+   * Turn one route-definition table into registrations (DRY: the resource
+   * actions are never hand-written twice)
+   */
+  private registerResource(
+    name: string,
+    controller: ResourceController,
+    options: ResourceOptions,
+    shape: { api: boolean; singleton: boolean }
+  ): Route[] {
+    const definitions = shape.singleton
+      ? buildSingletonRoutes(name, options, shape.api)
+      : buildResourceRoutes(name, options, shape.api);
+
+    const routes: Route[] = [];
+
+    for (const definition of definitions) {
+      const routesFor = this.registerResourceRoute(definition, controller, options);
+      routes.push(routesFor);
+    }
+
+    return routes;
+  }
+
+  /**
+   * Register one generated resource route, applying the resource options the
+   * way ResourceRegistrar::getResourceAction() bakes them into the action
+   */
+  private registerResourceRoute(
+    definition: ResourceRouteDefinition,
+    controller: ResourceController,
+    options: ResourceOptions
+  ): Route {
+    const action =
+      typeof controller === 'string'
+        ? `${controller}@${definition.action}`
+        : ([controller, definition.action] as [ResourceController, string]);
+
+    // Laravel registers resource GET routes through Router::get, so they
+    // answer HEAD as well as GET
+    const methods: HttpMethod[] = definition.methods.includes('GET') ? ['GET', 'HEAD'] : definition.methods;
+
+    const route = this.addRoute(methods, definition.uri, action);
+    this.name(definition.name, route);
+
+    if (options.middleware !== undefined) {
+      route.middleware(Array.isArray(options.middleware) ? options.middleware : [options.middleware]);
+    }
+
+    if (options.withoutMiddleware !== undefined) {
+      route.withoutMiddleware(
+        Array.isArray(options.withoutMiddleware) ? options.withoutMiddleware : [options.withoutMiddleware]
+      );
+    }
+
+    if (options.where) {
+      this.applyWheres(route, options.where);
+    }
+
+    // Laravel unsets the `missing` option on the collection routes (index,
+    // create, store) - they carry no parameter to bind
+    if (options.missing && ['show', 'edit', 'update', 'destroy'].includes(definition.action)) {
+      route.missing(options.missing);
+    }
+
+    if (options.trashed && this.trashesAction(definition, options)) {
+      route.withTrashed();
+    }
+
+    return route;
+  }
+
+  /**
+   * Whether a generated definition falls under the `trashed` option: `true`
+   * covers the show/edit/update item routes, an array names them
+   * Laravel: ResourceRegistrar::register() options['trashed'] handling
+   */
+  private trashesAction(definition: ResourceRouteDefinition, options: ResourceOptions): boolean {
+    if (Array.isArray(options.trashed)) {
+      return options.trashed.includes(definition.action);
+    }
+
+    return defaultTrashedActions([definition]).length > 0;
+  }
+
+  /**
+   * Register a route that renders a view
+   * Laravel: Route::view('/welcome', 'welcome', ['name' => 'Taylor'])
+   */
+  view(
+    uri: string,
+    view: string,
+    data: Record<string, any> = {},
+    status: number = 200,
+    headers: Record<string, string> = {}
+  ): Route {
+    return this.get(uri, `${VIEW_CONTROLLER}@__invoke`).setDefaults({ view, data, status, headers });
+  }
+
+  /**
+   * Register a redirect route (responds to every verb, like Laravel's
+   * RedirectController-backed `any` route)
    * Laravel: Route::redirect('/here', '/there', 301)
    */
   redirect(uri: string, destination: string, status: number = 302): Route {
-    return this.get(uri, () => new RedirectResponse(destination, status));
+    return this.any(uri, `${REDIRECT_CONTROLLER}@__invoke`)
+      .defaults('destination', destination)
+      .defaults('status', status);
+  }
+
+  /**
+   * Register a permanent (301) redirect route
+   * Laravel: Route::permanentRedirect('/here', '/there')
+   */
+  permanentRedirect(uri: string, destination: string): Route {
+    return this.redirect(uri, destination, 301);
   }
 
   /**
@@ -427,14 +640,19 @@ export class Router {
   }
 
   /**
-   * Add a route to the collection
+   * Add a route to the collection, resolving action strings against the
+   * current group attributes (controller/namespace) and applying the merged
+   * frame's attributes afterwards - Laravel's Router::createRoute order:
+   * prefix the URI, build the route, merge group attributes, add wheres.
    */
   private addRoute(methods: HttpMethod[], uri: string, action: RouteAction): Route {
-    const route = new Route(methods, this.prefix(uri), action);
+    const frame = this.lastGroup();
+    const route = new Route(methods, this.prefixUri(uri), this.resolveAction(action, frame));
+    route.setRouter(this);
 
-    // Apply group middleware
-    if (this.hasGroupStack()) {
-      this.applyGroupAttributes(route);
+    // Apply group attributes
+    if (frame) {
+      this.applyGroupAttributes(route, frame);
     }
 
     this.routes.push(route);
@@ -446,20 +664,170 @@ export class Router {
    * Create a route group with shared attributes
    * Laravel: Route::group(['middleware' => 'auth'], function() {...})
    */
-  group(attributes: RouteGroupAttributes, callback: () => void): void {
-    this.groupStack.push(attributes);
-    callback();
-    this.groupStack.pop();
+  group(attributes: RouteGroupAttributes, callback: (router: Router) => void): this {
+    this.updateGroupStack(attributes);
+
+    const start = this.routes.length;
+
+    try {
+      callback(this);
+    } finally {
+      this.nameUnnamedRoutes(start);
+      this.groupStack.pop();
+    }
+
+    return this;
   }
 
   /**
-   * Register a route with a name, composing any group name prefixes
-   * Laravel: Route::get('/users', action)->name('users.index')
+   * Push a merged frame onto the group stack for the duration of the callback
+   * Laravel: Router::updateGroupStack() / Router::group()
    */
-  name(name: string, route: Route): void {
+  private updateGroupStack(attributes: RouteGroupAttributes): void {
+    this.groupStack.push(mergeGroupAttributes(attributes, this.lastGroup()));
+  }
+
+  /**
+   * Register routes with one-off attributes: the attributes behave like an
+   * innermost group wrapping everything the callback registers, the registrar
+   * form of Laravel's action-array attribute flow.
+   */
+  withAttributes<T>(attributes: RouteGroupAttributes, callback: () => T): T {
+    this.updateGroupStack(attributes);
+
+    const start = this.routes.length;
+
+    try {
+      return callback();
+    } finally {
+      this.nameUnnamedRoutes(start);
+      this.groupStack.pop();
+    }
+  }
+
+  /**
+   * Laravel's group `as` attribute names every route in the group that never
+   * receives an explicit name; apply the accumulated prefix to routes created
+   * since the group opened when it closes.
+   */
+  private nameUnnamedRoutes(start: number): void {
+    const frame = this.lastGroup();
+
+    if (!frame || frame.name === '') {
+      return;
+    }
+
+    for (const route of this.routes.slice(start)) {
+      if (!route.name) {
+        this.namedRoutes.set(frame.name, route);
+        route.setName(frame.name);
+      }
+    }
+  }
+
+  /**
+   * Resolve an action against the current frame: bare method strings become
+   * controller references (Laravel's prependGroupController), and string
+   * controller names gain the group namespace (prependGroupNamespace).
+   */
+  private resolveAction(action: RouteAction, frame: MergedGroupAttributes | null): RouteAction {
+    if (typeof action !== 'string' || frame === null) {
+      return action;
+    }
+
+    if (frame.controller !== undefined && !action.includes('@')) {
+      const { controller } = frame;
+
+      // Laravel checks the controller's methods first, so even a bare string
+      // that names a container-bound class routes to the group controller
+      return typeof controller === 'function' ? [controller, action] : `${controller.replace(/^\\+/, '')}@${action}`;
+    }
+
+    if (frame.namespace && !action.startsWith('\\')) {
+      const [head, ...rest] = action.split('@');
+      const qualified = head.startsWith(frame.namespace) ? head : `${frame.namespace}\\${head}`;
+
+      return rest.length > 0 ? `${qualified}@${rest.join('@')}` : qualified;
+    }
+
+    return action;
+  }
+
+  /**
+   * Register a route with a name, composing any group name prefixes.
+   * Called with just a name it starts a fluent named group instead, like
+   * Laravel's `Route::name('users.')->group(...)`.
+   * Laravel: Route::name() / RouteRegistrar attribute flow
+   */
+  name(name: string): RouteRegistrar;
+  name(name: string, route: Route): void;
+  name(name: string, route?: Route): RouteRegistrar | void {
+    if (route === undefined) {
+      return new RouteRegistrar(this, { name });
+    }
+
     const fullName = route.namePrefix ? `${route.namePrefix}.${name}` : name;
     this.namedRoutes.set(fullName, route);
     route.setName(fullName);
+  }
+
+  /**
+   * Start a fluent group for a name prefix (Laravel's `as` attribute)
+   * Laravel: Route::as('admin.')->group(...)
+   */
+  as(name: string): RouteRegistrar {
+    return new RouteRegistrar(this, { name });
+  }
+
+  /**
+   * Start a fluent group for a URI prefix
+   * Laravel: Route::prefix('admin')->group(...)
+   */
+  prefix(prefix: string): RouteRegistrar {
+    return new RouteRegistrar(this, { prefix });
+  }
+
+  /**
+   * Start a fluent group for a domain constraint
+   * Laravel: Route::domain('acme.test')->group(...)
+   */
+  domain(domain: string): RouteRegistrar {
+    return new RouteRegistrar(this, { domain });
+  }
+
+  /**
+   * Start a fluent group with shared middleware
+   * Laravel: Route::middleware(['auth', 'signed'])->group(...)
+   */
+  middleware(middleware: MiddlewareArgument | MiddlewareArgument[]): RouteRegistrar {
+    return new RouteRegistrar(this, {
+      middleware: Array.isArray(middleware) ? middleware : [middleware],
+    });
+  }
+
+  /**
+   * Start a fluent group that removes middleware from route pipelines
+   * Laravel: Route::withoutMiddleware('auth')->group(...)
+   */
+  withoutMiddleware(middleware: MiddlewareArgument | MiddlewareArgument[]): RouteRegistrar {
+    return new RouteRegistrar(this, { withoutMiddleware: middleware });
+  }
+
+  /**
+   * Start a fluent group bound to a controller: bare method-name actions
+   * inside it dispatch to the controller
+   * Laravel: Route::controller(UserController::class)->group(...)
+   */
+  controller(controller: ResourceController): RouteRegistrar {
+    return new RouteRegistrar(this, { controller });
+  }
+
+  /**
+   * Start a fluent group gated by the 'can' authorization middleware
+   * Laravel: Route::can('update', 'post')->group(...)
+   */
+  can(ability: string, models: string | string[] = []): RouteRegistrar {
+    return new RouteRegistrar(this, { can: [[ability, models]] });
   }
 
   /**
@@ -470,43 +838,96 @@ export class Router {
   }
 
   /**
-   * Apply group attributes to a route
+   * The fully merged attributes of the innermost active group, or null
+   * Laravel: Router::getGroupAttributes()
    */
-  private applyGroupAttributes(route: Route): void {
-    const namePrefixes: string[] = [];
+  private lastGroup(): MergedGroupAttributes | null {
+    return this.groupStack.length > 0 ? this.groupStack[this.groupStack.length - 1] : null;
+  }
 
-    for (const group of this.groupStack) {
-      if (group.middleware) {
-        const middleware = Array.isArray(group.middleware) ? group.middleware : [group.middleware];
-        route.middleware(middleware);
-      }
+  /**
+   * Apply group attributes to a route, in Laravel's merge order
+   */
+  private applyGroupAttributes(route: Route, frame: MergedGroupAttributes): void {
+    // The URI already carries the accumulated group prefix (prefixUri); the
+    // attribute is recorded for inspection only, never re-applied.
+    if (frame.prefix !== '') {
+      route.prefixAttribute = frame.prefix;
+    }
 
-      if (group.scopeBindings) {
-        route.scopeBindings();
-      }
+    if (frame.middleware.length > 0) {
+      route.middleware([...frame.middleware]);
+    }
 
-      if (group.domain) {
-        route.domain = group.domain;
-      }
+    if (frame.excludedMiddleware.length > 0) {
+      route.withoutMiddleware([...frame.excludedMiddleware]);
+    }
 
-      if (group.name) {
-        namePrefixes.push(group.name.replace(/\.+$/, ''));
+    if (frame.scopeBindings === true) {
+      route.scopeBindings();
+    } else if (frame.scopeBindings === false) {
+      route.withoutScopedBindings();
+    }
+
+    if (frame.domain !== undefined) {
+      route.domain = frame.domain;
+    }
+
+    if (frame.name !== '') {
+      route.namePrefix = frame.name;
+    }
+
+    this.applyWheres(route, frame.where);
+
+    for (const [ability, models] of frame.can) {
+      route.can(ability, models ?? []);
+    }
+
+    if (frame.missing !== undefined) {
+      route.missing(frame.missing);
+    }
+  }
+
+  /**
+   * Apply parameter constraints to the route parameters that exist; extra
+   * names are ignored, matching Laravel, where group/pattern constraints
+   * only ever reach URIs that actually declare the parameter.
+   */
+  private applyWheres(route: Route, wheres: Record<string, string>): void {
+    const applicable: Record<string, string> = {};
+
+    for (const [name, pattern] of Object.entries(wheres)) {
+      if (route.hasParameter(name)) {
+        applicable[name] = pattern;
       }
     }
 
-    if (namePrefixes.length > 0) {
-      route.namePrefix = namePrefixes.join('.');
+    if (Object.keys(applicable).length > 0) {
+      route.where(applicable);
+    }
+  }
+
+  /**
+   * Resolve a string controller reference to its class through the
+   * container, or null when it is not bound - the seam Laravel's
+   * Route::getController() provides for controller middleware.
+   */
+  resolveControllerClass(ref: string): (new (...args: any[]) => any) | null {
+    try {
+      const instance = this.app.make<any>(ref.replace(/^\\+/, ''));
+
+      return instance?.constructor ?? null;
+    } catch {
+      return null;
     }
   }
 
   /**
    * Get the prefix from the last group on the stack
+   * Laravel: Router::prefix()
    */
-  private prefix(uri: string): string {
-    const prefix = this.groupStack
-      .filter((group) => group.prefix)
-      .map((group) => group.prefix)
-      .join('/');
+  private prefixUri(uri: string): string {
+    const prefix = this.lastGroup()?.prefix ?? '';
 
     return prefix ? `/${prefix}/${uri}`.replace(/\/+/g, '/') : uri;
   }
@@ -514,7 +935,7 @@ export class Router {
   /**
    * Determine if the router currently has a group stack
    */
-  private hasGroupStack(): boolean {
+  hasGroupStack(): boolean {
     return this.groupStack.length > 0;
   }
 
@@ -848,8 +1269,21 @@ export class Router {
 
         context.route = route;
 
-        // Resolve route bindings: Route::bind / Route::model / implicit models
-        await this.routeResolver.substituteBindings(route);
+        try {
+          // Resolve route bindings: Route::bind / Route::model / implicit models
+          await this.routeResolver.substituteBindings(route);
+        } catch (error) {
+          // A route-level missing() callback answers binding failures, like
+          // Laravel's SubstituteBindings middleware; anything else keeps
+          // travelling to the exception handler (404).
+          if (error instanceof ModelNotFoundException && route.getMissing()) {
+            await this.runMissingBinding(route, req, res, error);
+
+            return;
+          }
+
+          throw error;
+        }
 
         // Store the route on the request
         req.setRoute(route);
@@ -858,10 +1292,12 @@ export class Router {
         // Run through middleware pipeline
         const pipeline = new Pipeline(req, res);
 
-        await pipeline.through(this.resolveMiddleware(route.middlewareList, route.excludedMiddleware)).run(async () => {
-          // Execute the route action
-          await this.runRoute(route, req, res);
-        });
+        await pipeline
+          .through(this.resolveMiddleware(route.gatherMiddleware(), route.excludedMiddleware))
+          .run(async () => {
+            // Execute the route action
+            await this.runRoute(route, req, res);
+          });
       } catch (error) {
         // One shared handler reports and renders every dispatch failure -
         // including validation, authorization and not-found exceptions. The
@@ -914,60 +1350,120 @@ export class Router {
     }
 
     // If the handler returned a value and response wasn't sent, send it
-    if (result !== undefined && !res.finished) {
-      if (result instanceof ResponseObject) {
-        // Returned response objects (JsonResponse, RedirectResponse,
-        // StreamedResponse) deliver themselves onto the transport
-        await result.sendTo(res);
-      } else if (result instanceof View) {
-        const html = await result.render();
-        res.header('Content-Type', 'text/html');
-        res.send(html);
-      } else {
-        res.send(result);
-      }
+    await this.respondWithResult(result, req, res);
+  }
+
+  /**
+   * Deliver whatever an action (or missing-binding handler) returned onto
+   * the response, unless it already finished
+   */
+  private async respondWithResult(result: any, req: Request, res: Response): Promise<void> {
+    if (result === undefined || res.finished) {
+      return;
     }
+
+    if (result instanceof ResponseObject) {
+      // Returned response objects (JsonResponse, RedirectResponse,
+      // StreamedResponse) deliver themselves onto the transport
+      await result.sendTo(res);
+    } else if (result instanceof View) {
+      const html = await result.render();
+      res.header('Content-Type', 'text/html');
+      res.send(html);
+    } else {
+      res.send(result);
+    }
+  }
+
+  /**
+   * Answer a failed model binding through the route's missing() handler:
+   * closures run directly, controller classes resolve from the container and
+   * go through their `__invoke`.
+   * Laravel: SubstituteBindings middleware + Route::getMissing()
+   */
+  private async runMissingBinding(
+    route: Route,
+    req: Request,
+    res: Response,
+    error: ModelNotFoundException
+  ): Promise<void> {
+    const handler = route.getMissing();
+    const model = error.getModel();
+    const ids = error.getIds();
+
+    let result: any;
+
+    if (typeof handler === 'function' && (handler as any).prototype?.__invoke) {
+      const controller = this.app.make<any>(handler as new (...args: any[]) => any);
+      result = await controller.__invoke(req, model, ids);
+    } else if (typeof handler === 'function') {
+      result = await (handler as (request: Request, model: Function | undefined, ids: Array<string | number>) => any)(
+        req,
+        model,
+        ids
+      );
+    }
+
+    await this.respondWithResult(result, req, res);
   }
 
   /**
    * Call a controller action using tuple format
-   * Laravel-style: [UserController, 'index']
+   * Laravel-style: [UserController, 'index']; a bare [HomeController] runs
+   * the invokable controller's `__invoke`
    */
   private async callControllerTuple(
-    action: [new (...args: any[]) => any, string],
+    action: [ResourceController, string?],
     route: Route,
     req: Request,
     res: Response
   ): Promise<any> {
-    const [ControllerClass, methodName] = action;
+    const [ref, requested] = action;
+    const methodName = requested ?? '__invoke';
+    const label = typeof ref === 'string' ? ref.replace(/^\\+/, '') : ref.name;
 
     // Resolve the controller from the container
-    const controller = this.app.make(ControllerClass);
+    let controller: any;
 
-    // Verify the method exists on the controller
-    if (typeof (controller as any)[methodName] !== 'function') {
-      throw new Error(`Method [${methodName}] does not exist on controller [${ControllerClass.name}].`);
+    try {
+      controller = this.app.make<any>(ref);
+    } catch (error) {
+      throw new Error(
+        `Controller [${label}] is not resolvable from the container. Bind it, or use the ` +
+          `[ControllerClass, 'method'] tuple syntax. Original error: ` +
+          `${error instanceof Error ? error.message : String(error)}`
+      );
     }
 
-    return this.callController(controller, ControllerClass.prototype, methodName, route, req, res);
+    // Verify the method exists on the controller
+    if (typeof controller?.[methodName] !== 'function') {
+      if (requested === undefined) {
+        throw new Error(`Invalid route action: [${label}].`);
+      }
+
+      throw new Error(`Method [${methodName}] does not exist on controller [${label}].`);
+    }
+
+    return this.callController(controller, Object.getPrototypeOf(controller), methodName, route, req, res);
   }
 
   /**
    * Call a controller action given as a 'Controller@method' string,
-   * resolving the controller from the container.
-   * Laravel: 'UserController@index'
+   * resolving the controller from the container. A bare 'Controller' names
+   * an invokable controller dispatched through `__invoke` (Laravel converts
+   * these to 'Controller@__invoke' at registration); a leading backslash
+   * marks framework controllers that group namespaces must not rewrite.
+   * Laravel: 'UserController@index', RouteAction::makeInvokable()
    */
   private async callControllerAction(action: string, route: Route, req: Request, res: Response): Promise<any> {
     const separator = action.lastIndexOf('@');
-    const controllerName = separator === -1 ? action : action.slice(0, separator);
-    const methodName = separator === -1 ? '' : action.slice(separator + 1);
-
-    if (!methodName) {
-      throw new Error(`Malformed controller action [${action}]. Expected the 'Controller@method' format.`);
-    }
+    const invokable = separator === -1;
+    const controllerName = (invokable ? action : action.slice(0, separator)).replace(/^\\+/, '');
+    const methodName = invokable || action.slice(separator + 1) === '' ? '__invoke' : action.slice(separator + 1);
 
     // Resolve the controller from the container
     let controller: any;
+
     try {
       controller = this.app.make<any>(controllerName);
     } catch (error) {
@@ -979,6 +1475,10 @@ export class Router {
     }
 
     if (typeof controller?.[methodName] !== 'function') {
+      if (invokable) {
+        throw new Error(`Invalid route action: [${controllerName}].`);
+      }
+
       throw new Error(`Method [${methodName}] does not exist on controller [${controllerName}].`);
     }
 

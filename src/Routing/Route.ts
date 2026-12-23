@@ -3,7 +3,61 @@ import type { MiddlewareArgument } from './Pipeline';
 export type { Middleware, MiddlewareArgument } from './Pipeline';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS' | 'HEAD';
-export type RouteAction = ((...args: any[]) => any) | string | [new (...args: any[]) => any, string];
+
+/**
+ * A resource/controller reference: either the class itself (dispatched as a
+ * `[ControllerClass, 'action']` tuple) or a container-bound name used with
+ * the `'Controller@action'` string syntax
+ * Laravel: string class names resolved through the container
+ */
+export type ResourceController = (new (...args: any[]) => any) | string;
+
+/**
+ * Everything a route can do for an action: closures, `'Controller@method'`
+ * strings, and `[ControllerClass, 'method']` tuples - the second tuple
+ * element may be omitted for invokable controllers (`__invoke`).
+ */
+export type RouteAction = ((...args: any[]) => any) | string | [ResourceController, string?];
+
+/**
+ * Handler registered by Route::missing()/Route::missingUsing(): a callable
+ * receiving the request plus the failed model class and ids, or a controller
+ * class whose `__invoke` method Laravel dispatches through the container.
+ * Laravel: Route::$action['missing']
+ */
+export type MissingHandler =
+  | ((request: any, model: Function | undefined, ids: Array<string | number>) => any)
+  | (new (...args: any[]) => any);
+
+/**
+ * The slice of the Router a Route needs to inspect controller middleware for
+ * string actions, mirroring Laravel's Route::setRouter() wiring without the
+ * import cycle
+ */
+export interface RouteControllerResolver {
+  resolveControllerClass(ref: string): (new (...args: any[]) => any) | null;
+}
+
+/**
+ * Controller middleware declaration shapes: a bare name, or one restricted
+ * to (or excluded from) specific actions
+ * Laravel: Illuminate\Routing\Controllers\Middleware
+ */
+export type ControllerMiddlewareDefinition =
+  | string
+  | { middleware: string; only?: string | string[]; except?: string | string[] };
+
+/**
+ * Constraint expressions applied by the whereX() helpers
+ * Laravel: CreatesRegularExpressionRouteConstraints
+ */
+const CONSTRAINT_PATTERNS = {
+  alpha: '[a-zA-Z]+',
+  alphanumeric: '[a-zA-Z0-9]+',
+  number: '[0-9]+',
+  ulid: '[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}',
+  uuid: '[\\da-fA-F]{8}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{12}',
+} as const;
 
 /**
  * Escape a literal string for safe embedding inside a RegExp
@@ -72,7 +126,28 @@ export class Route {
    * when the route receives its final name
    */
   public namePrefix?: string;
+  /**
+   * Default parameter values merged underneath the bound ones
+   * Laravel: Route::$defaults (Route::defaults / setDefaults)
+   */
+  public defaultValues: Record<string, any> = {};
+  /**
+   * The accumulated group/registrar prefix this route was registered under
+   * Laravel: Route::$action['prefix']
+   */
+  public prefixAttribute = '';
+  /**
+   * Handler answering a missing model binding on this route
+   * Laravel: Route::$action['missing']
+   */
+  public missingCallback?: MissingHandler;
+  /**
+   * Whether soft-deleted models may be resolved by implicit binding here
+   * Laravel: Route::$withTrashedBindings
+   */
+  public withTrashedBindings = false;
 
+  private routerRef?: RouteControllerResolver;
   private parameterNames: string[] = [];
   private optionalNames: Set<string> = new Set();
   private compiled?: RegExp;
@@ -373,13 +448,15 @@ export class Route {
    *
    * An optional segment (`:id?`) that matched nothing is left out entirely,
    * the way Laravel's `Route::parameters()` omits missing optional values.
+   * Default values registered through `defaults()` sit underneath the matched
+   * values, like Laravel's `RouteParameterBinder::addDefaultParametersTo()`.
    * Values are URL-decoded. Returns the bound bag.
    */
   bind(path: string): Record<string, any> {
     this.ensureCompiled();
     const match = this.compiled?.exec(Route.normalizePath(path));
 
-    this.parameters = {};
+    this.parameters = { ...this.defaultValues };
 
     if (match) {
       this.parameterNames.forEach((name, index) => {
@@ -421,6 +498,11 @@ export class Route {
     route.scopedBindings = this.scopedBindings;
     route.isFallback = this.isFallback;
     route.namePrefix = this.namePrefix;
+    route.defaultValues = { ...this.defaultValues };
+    route.prefixAttribute = this.prefixAttribute;
+    route.missingCallback = this.missingCallback;
+    route.withTrashedBindings = this.withTrashedBindings;
+    route.routerRef = this.routerRef;
     route.compileRoute();
     return route;
   }
@@ -428,12 +510,94 @@ export class Route {
   /**
    * Add middleware to the route, in registration order. Accepts middleware
    * functions as well as alias/group names resolved at dispatch.
+   * Called without arguments it returns the registered middleware, like
+   * Laravel's `Route::middleware()` getter.
    * Laravel: Route::middleware('auth')
    */
-  middleware(middleware: MiddlewareArgument | MiddlewareArgument[]): this {
+  middleware(): MiddlewareArgument[];
+  middleware(middleware: MiddlewareArgument | MiddlewareArgument[]): this;
+  middleware(middleware?: MiddlewareArgument | MiddlewareArgument[]): MiddlewareArgument[] | this {
+    if (middleware === undefined) {
+      return this.getMiddleware();
+    }
+
     const middlewares = Array.isArray(middleware) ? middleware : [middleware];
     this.middlewareList.push(...middlewares);
     return this;
+  }
+
+  /**
+   * Get the middleware registered on this route
+   * Laravel: Route::$action['middleware']
+   */
+  getMiddleware(): MiddlewareArgument[] {
+    return this.middlewareList;
+  }
+
+  /**
+   * All middleware the route runs, route-level first, then the ones declared
+   * by its controller - the set the Router resolves at dispatch time
+   * Laravel: Route::gatherMiddleware()
+   */
+  gatherMiddleware(): MiddlewareArgument[] {
+    const gathered: MiddlewareArgument[] = [];
+    const seen = new Set<MiddlewareArgument>();
+
+    for (const entry of [...this.middlewareList, ...this.controllerMiddleware()]) {
+      if (!seen.has(entry)) {
+        seen.add(entry);
+        gathered.push(entry);
+      }
+    }
+
+    return gathered;
+  }
+
+  /**
+   * Middleware declared by the route's controller class through a static
+   * `middleware()` method, filtered against the action being dispatched
+   * Laravel: Route::controllerMiddleware() (HasMiddleware::middleware())
+   */
+  controllerMiddleware(): MiddlewareArgument[] {
+    const ControllerClass = this.controllerClassRef();
+
+    if (typeof ControllerClass !== 'function' || typeof (ControllerClass as any).middleware !== 'function') {
+      return [];
+    }
+
+    const method = this.getControllerMethod();
+    const gathered: MiddlewareArgument[] = [];
+
+    for (const definition of (ControllerClass as any).middleware() as ControllerMiddlewareDefinition[]) {
+      const entry = typeof definition === 'string' ? { middleware: definition } : definition;
+
+      if (entry.middleware === undefined) {
+        continue;
+      }
+
+      if (Route.methodExcludedByOptions(method ?? '', { only: entry.only, except: entry.except })) {
+        continue;
+      }
+
+      gathered.push(entry.middleware);
+    }
+
+    return gathered;
+  }
+
+  /**
+   * Determine whether a controller middleware entry skips the given action
+   * Laravel: FiltersControllerMiddleware::methodExcludedByOptions()
+   */
+  static methodExcludedByOptions(
+    method: string,
+    options: { only?: string | string[]; except?: string | string[] }
+  ): boolean {
+    const only = options.only === undefined ? undefined : Array.isArray(options.only) ? options.only : [options.only];
+    const except =
+      options.except === undefined ? undefined : Array.isArray(options.except) ? options.except : [options.except];
+
+    return (only !== undefined && !only.includes(method)) || (except !== undefined && except.includes(method));
   }
 
   /**
@@ -481,5 +645,359 @@ export class Route {
    */
   parameter(name: string, defaultValue?: any): any {
     return this.parameters[name] ?? defaultValue;
+  }
+
+  // -------------------------------------------------------------------------
+  // Action & attribute inspection (Laravel: Illuminate\Routing\Route)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Attach the router so controller-based inspection can resolve string
+   * actions through the container
+   * Laravel: Route::setRouter()
+   */
+  setRouter(router: RouteControllerResolver): this {
+    this.routerRef = router;
+    return this;
+  }
+
+  /**
+   * Get the route's name
+   * Laravel: Route::getName()
+   */
+  getName(): string | null {
+    return this.name ?? null;
+  }
+
+  /**
+   * Get the route's domain constraint
+   * Laravel: Route::getDomain()
+   */
+  getDomain(): string | null {
+    return this.domain ?? null;
+  }
+
+  /**
+   * Get the prefix the route was registered under (group/registrar prefixes)
+   * Laravel: Route::getPrefix()
+   */
+  getPrefix(): string | null {
+    return this.prefixAttribute === '' ? null : this.prefixAttribute;
+  }
+
+  /**
+   * Prepend a prefix to the route URI, tracking it on the route
+   * Laravel: Route::prefix()
+   */
+  prefix(prefix: string): this {
+    const clean = prefix ?? '';
+
+    if (clean !== '') {
+      const merged = `${clean.replace(/\/+$/, '')}/${this.prefixAttribute.replace(/^\/+/, '')}`
+        .replace(/\/{2,}/g, '/')
+        .replace(/^\/+|\/+$/g, '');
+
+      if (merged !== '') {
+        this.prefixAttribute = merged;
+      }
+
+      this.uri = Route.normalizePath(`/${clean}/${this.uri.replace(/^\/+/, '')}`);
+      this.compileRoute();
+    }
+
+    return this;
+  }
+
+  /**
+   * The controller reference for controller actions: the class (tuple form)
+   * or the bound name (string form). Closures report null.
+   * Laravel: Route::getController()
+   */
+  getController(): ResourceController | null {
+    if (typeof this.action === 'function') {
+      return null;
+    }
+
+    if (Array.isArray(this.action)) {
+      return this.action[0];
+    }
+
+    return this.action;
+  }
+
+  /**
+   * The controller behind the action as a class reference, resolving string
+   * controllers through the router's container binding when available
+   */
+  controllerClassRef(): ResourceController | null {
+    const controller = this.getController();
+
+    if (controller === null || typeof controller === 'function') {
+      return controller;
+    }
+
+    const name = controller.split('@')[0].replace(/^\\+/, '');
+
+    return this.routerRef?.resolveControllerClass(name) ?? null;
+  }
+
+  /**
+   * Get the controller class name for the route action
+   * Laravel: Route::getControllerClass()
+   */
+  getControllerClass(): string | null {
+    const controller = this.getController();
+
+    if (controller === null) {
+      return null;
+    }
+
+    if (typeof controller === 'function') {
+      return controller.name;
+    }
+
+    const separator = controller.lastIndexOf('@');
+
+    return separator === -1 ? controller : controller.slice(0, separator);
+  }
+
+  /**
+   * Get the controller method for the route action ('__invoke' for bare
+   * controller references, null for closures)
+   * Laravel: Route::getControllerMethod()
+   */
+  getControllerMethod(): string | null {
+    if (typeof this.action === 'function') {
+      return null;
+    }
+
+    if (Array.isArray(this.action)) {
+      return this.action[1] ?? '__invoke';
+    }
+
+    const separator = this.action.lastIndexOf('@');
+
+    return separator === -1 ? '__invoke' : this.action.slice(separator + 1);
+  }
+
+  /**
+   * Read the route's handler
+   * Laravel: Route::$action['uses']
+   */
+  uses(): RouteAction;
+  /**
+   * Replace the route's handler, accepting `[Controller, 'method']` tuples
+   * Laravel: Route::uses()
+   */
+  uses(action: RouteAction | [ResourceController, string]): this;
+  uses(action?: RouteAction | [ResourceController, string]): RouteAction | this {
+    if (action === undefined) {
+      return this.action;
+    }
+
+    // Laravel's uses() normalizes list-style actions; Orchestr keeps the
+    // tuple form so class references stay dispatchable without a container
+    this.action = action as RouteAction;
+
+    return this;
+  }
+
+  /**
+   * Get the action array - or one of its keys - in Laravel's shape: uses,
+   * controller, as, domain, prefix, middleware, excluded_middleware, where,
+   * scope_bindings, defaults and missing
+   * Laravel: Route::getAction()
+   */
+  getAction(key?: string): any {
+    const action: Record<string, any> = {
+      uses: this.action,
+      controller:
+        typeof this.action === 'function' ? undefined : this.getControllerClass() + '@' + this.getControllerMethod(),
+      as: this.name,
+      domain: this.domain,
+      prefix: this.prefixAttribute === '' ? undefined : this.prefixAttribute,
+      middleware: this.middlewareList,
+      excluded_middleware: this.excludedMiddleware,
+      where: this.wheres,
+      scope_bindings: this.scopedBindings,
+      defaults: this.defaultValues,
+      missing: this.missingCallback,
+    };
+
+    return key === undefined ? action : action[key];
+  }
+
+  /**
+   * Get the action name: 'Controller@method' for controllers, 'Closure' for
+   * functions
+   * Laravel: Route::getActionName()
+   */
+  getActionName(): string {
+    return typeof this.action === 'function' ? 'Closure' : `${this.getControllerClass()}@${this.getControllerMethod()}`;
+  }
+
+  /**
+   * Set a default value for a route parameter
+   * Laravel: Route::defaults('foo', 'bar')
+   */
+  defaults(name: string, value: any): this {
+    this.defaultValues[name] = value;
+    return this;
+  }
+
+  /**
+   * Replace all default parameter values
+   * Laravel: Route::setDefaults([...])
+   */
+  setDefaults(defaults: Record<string, any>): this {
+    this.defaultValues = { ...defaults };
+    return this;
+  }
+
+  /**
+   * The default parameter values
+   * Laravel: Route::$defaults
+   */
+  getDefaults(): Record<string, any> {
+    return this.defaultValues;
+  }
+
+  /**
+   * Gate the route behind the 'can' authorization middleware
+   * Laravel: Route::can('update', ['post'])
+   */
+  can(ability: string, models: string | string[] = []): this {
+    const args = Array.isArray(models) ? models : models === undefined || models === '' ? [] : [models];
+
+    return this.middleware(args.length === 0 ? [`can:${ability}`] : [`can:${ability},${args.join(',')}`]);
+  }
+
+  /**
+   * Constrain parameters to digits
+   * Laravel: Route::whereNumber('id')
+   */
+  whereNumber(parameters: string | string[]): this {
+    return this.assignConstraint(parameters, CONSTRAINT_PATTERNS.number);
+  }
+
+  /**
+   * Constrain parameters to alphabetic characters
+   * Laravel: Route::whereAlpha('name')
+   */
+  whereAlpha(parameters: string | string[]): this {
+    return this.assignConstraint(parameters, CONSTRAINT_PATTERNS.alpha);
+  }
+
+  /**
+   * Constrain parameters to letters and digits
+   * Laravel: Route::whereAlphaNumeric('slug')
+   */
+  whereAlphaNumeric(parameters: string | string[]): this {
+    return this.assignConstraint(parameters, CONSTRAINT_PATTERNS.alphanumeric);
+  }
+
+  /**
+   * Constrain a parameter to UUID format
+   * Laravel: Route::whereUuid('post')
+   */
+  whereUuid(parameters: string | string[]): this {
+    return this.assignConstraint(parameters, CONSTRAINT_PATTERNS.uuid);
+  }
+
+  /**
+   * Constrain a parameter to ULID format
+   * Laravel: Route::whereUlid('order')
+   */
+  whereUlid(parameters: string | string[]): this {
+    return this.assignConstraint(parameters, CONSTRAINT_PATTERNS.ulid);
+  }
+
+  /**
+   * Constrain a parameter to one of the listed values
+   * Laravel: Route::whereIn('sort', ['asc', 'desc'])
+   */
+  whereIn(parameters: string | string[], values: Array<string | number>): this {
+    return this.assignConstraint(parameters, values.map(String).join('|'));
+  }
+
+  /**
+   * Constrain a parameter to an arbitrary regular expression
+   * Laravel: Route::where('name', pattern)
+   */
+  whereRegex(parameter: string, expression: string): this {
+    return this.where(parameter, expression);
+  }
+
+  private assignConstraint(parameters: string | string[], expression: string): this {
+    const names = Array.isArray(parameters) ? parameters : [parameters];
+    const constraints: Record<string, string> = {};
+
+    for (const name of names) {
+      constraints[name] = expression;
+    }
+
+    return this.where(constraints);
+  }
+
+  /**
+   * Define the callable that answers a missing model binding on this route
+   * Laravel: Route::missing(fn ($request, $model, $ids) => ...)
+   */
+  missing(callback: MissingHandler): this {
+    this.missingCallback = callback;
+    return this;
+  }
+
+  /**
+   * Route missing-model failures at a controller class resolved from the
+   * container and dispatched through its `__invoke` method
+   * Laravel: Route::missingUsing(MissingController::class)
+   */
+  missingUsing(controller: new (...args: any[]) => any): this {
+    this.missingCallback = controller;
+    return this;
+  }
+
+  /**
+   * Get the missing-binding handler, if any
+   * Laravel: Route::getMissing()
+   */
+  getMissing(): MissingHandler | undefined {
+    return this.missingCallback;
+  }
+
+  /**
+   * Allow soft-deleted models to be resolved by binding on this route
+   * Laravel: Route::withTrashed()
+   */
+  withTrashed(withTrashed: boolean = true): this {
+    this.withTrashedBindings = withTrashed;
+    return this;
+  }
+
+  /**
+   * Determine whether binding may resolve soft-deleted models here
+   * Laravel: Route::allowsTrashedBindings()
+   */
+  allowsTrashedBindings(): boolean {
+    return this.withTrashedBindings;
+  }
+
+  /**
+   * Disable scoped model binding inherited from an enclosing group
+   * Laravel: Route::withoutScopedBindings()
+   */
+  withoutScopedBindings(): this {
+    this.scopedBindings = false;
+    return this;
+  }
+
+  /**
+   * Determine whether implicit bindings on this route are scoped by their
+   * parent binding
+   * Laravel: Route::enforcesScopedBindings()
+   */
+  enforcesScopedBindings(): boolean {
+    return this.scopedBindings;
   }
 }

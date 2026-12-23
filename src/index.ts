@@ -118,8 +118,17 @@ export { Uri, UriQueryString, parseQueryString, buildQueryString } from './Suppo
 export type { UriInput, UriUrlGenerator } from './Support/Uri';
 export { RouteCache, ROUTE_CACHE_VERSION } from './Routing/RouteCache';
 export type { CachedRoute, CachedRouteCollection } from './Routing/RouteCache';
-export { buildResourceRoutes } from './Routing/ResourceRegistrar';
+export { buildResourceRoutes, buildSingletonRoutes, defaultTrashedActions } from './Routing/ResourceRegistrar';
 export type { ResourceOptions, ResourceRouteDefinition, ResourceActionName } from './Routing/ResourceRegistrar';
+export { RouteRegistrar } from './Routing/RouteRegistrar';
+export { mergeGroupAttributes } from './Routing/RouteGroup';
+export type { RouteGroupAttributes, MergedGroupAttributes, GroupCanEntry } from './Routing/RouteGroup';
+export type {
+  ResourceController,
+  ControllerMiddlewareDefinition,
+  MissingHandler,
+  RouteControllerResolver,
+} from './Routing/Route';
 
 // Facades
 export { Facade } from './Support/Facade';
