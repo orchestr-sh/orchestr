@@ -2465,6 +2465,81 @@ EncryptCookies.flushState(); // drop static exclusions + serialisation state (te
 serialisation layer, so array-style cookies decrypt member by member with
 each member validated under its `name[index]` identity.
 
+## Logging
+
+Orchestr mirrors Laravel's `Illuminate\Log` channel system: a single `Log`
+facade drives many configurable channels, each writing through its own driver
+to its own destination while sharing one message pipeline. Register the
+provider and every framework subsystem (`Log.channel(...)`, the exception
+handler, queues) resolves through the same manager.
+
+```typescript
+import { LogServiceProvider, Log } from '@orchestr-sh/orchestr';
+import { Config } from '@orchestr-sh/orchestr/Facades';
+
+app.instance('config', new Config({
+  logging: {
+    default: 'stack',
+    channels: {
+      stack: { driver: 'stack', level: 'debug', channels: ['daily', 'stderr'] },
+      daily: { driver: 'daily', path: 'storage/logs/laravel.log', days: 14, level: 'debug' },
+      stderr: { driver: 'stderr', formatter: 'json' },
+    },
+  },
+}));
+app.register(LogServiceProvider);
+await app.boot();
+```
+
+### Channels and drivers
+
+`Log.channel(name)` (alias `Log.driver(name)`, defaulting to `logging.default`)
+returns a `Logger` for a channel, built from its config and cached. Supported
+drivers match Laravel/Monolog:
+
+| Driver        | Destination                                                        |
+| ------------- | ------------------------------------------------------------------ |
+| `single`      | one file (`path`), append + optional `permission`/`locking`        |
+| `daily`       | date-suffixed files (`path`), rotated at the day boundary, `days` retention |
+| `stderr`      | the standard-error stream                                          |
+| `syslog`      | the system logger (inject a `syslog` client)                       |
+| `errorlog`    | the runtime error log                                              |
+| `null`        | discards records                                                   |
+| `slack`       | posts to an incoming webhook (`url`); fails clearly when unconfigured |
+| `papertrail`  | syslog-framed lines over a socket (`url`); fails clearly when unconfigured |
+| `stack`       | fans out to `channels`, honoring each member's own level           |
+| `array`/`memory` | keeps records in memory (tests / assertions)                    |
+
+Every channel accepts `level` (PSR threshold), `formatter` (`line`/`json`/
+`message`/`slack`, or an injected instance), `replace_placeholders` (re-interpolate
+`{key}` at format time), `time_format`, `bubble`, and a top-level `emergency`
+target the manager falls back to when a channel cannot be built.
+
+### Formatters and records
+
+Records render through a `Formatter` with a stable shape - `[timestamp]
+name.LEVEL: message {context} {extra}` for the line format, one documented JSON
+object per line for `json`. Context, extra data and exceptions are normalized
+the same way across every formatter: thrown `Error`s expand to message, class,
+file/line, stack frames and their previous/cause chain, circular references
+become `[Circular]`, and values under a `redact` key (integrating the hidden
+context bag below) are replaced rather than leaked.
+
+```typescript
+Log.channel('single').info('user {id} signed in', { id: 1 });   // interpolates to "user 1 signed in"
+Log.channel('single').error('charge failed', { exception });    // exception + cause chain rendered
+Log.withContext({ tenant: 9 }).info('scoped');                   // derived logger, parent untouched
+Log.stack(['daily', 'stderr']).warning('fan out');               // on-demand aggregate
+Log.build({ driver: 'memory' }).debug('on-demand channel');      // inline config, not registered
+```
+
+`Log.listen(record => ...)` observes every record the manager writes before it
+reaches handlers (and a `MessageLogged` event is dispatched through the event
+bus). `Log.shareContext({ ... })` adds context to every later record on all
+channels, while a `Logger` derived with `withContext`/`withoutContext` keeps its
+own scoped bag. Because the manager owns file handles, `close()` flushes them and
+a process-exit hook releases them at shutdown.
+
 ## Log Context
 
 Laravel's [log context](https://laravel.com/docs/12.x/context) attaches

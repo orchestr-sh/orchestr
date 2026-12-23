@@ -59,6 +59,7 @@ import { FilesystemServiceProvider } from '@/Filesystem/FilesystemServiceProvide
 import { Application } from '@/Foundation/Application';
 import { Config } from '@/Foundation/Config/Config';
 import { Kernel } from '@/Foundation/Http/Kernel';
+import { LogServiceProvider } from '@/Log/LogServiceProvider';
 import { MailServiceProvider } from '@/Mail/MailServiceProvider';
 import { NotificationServiceProvider } from '@/Notifications/NotificationServiceProvider';
 import { QueueServiceProvider } from '@/Queue/QueueServiceProvider';
@@ -165,6 +166,7 @@ export abstract class BaseTestCase {
       QueueServiceProvider,
       BusServiceProvider,
       SessionServiceProvider,
+      LogServiceProvider,
     ];
   }
 
@@ -203,6 +205,10 @@ export abstract class BaseTestCase {
       },
       queue: { default: 'sync', connections: { sync: { driver: 'sync' } } },
       session: { driver: 'array', lifetime: 120 },
+      // Log to null by default: the channel/driver system stays fully wired so
+      // feature tests can `Log.channel(...)`/`Log.listen(...)`, but a test that
+      // does not opt into a file/stderr channel writes nothing to disk.
+      logging: { default: 'null', channels: { null: { driver: 'null' } } },
     };
   }
 

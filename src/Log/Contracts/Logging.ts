@@ -16,6 +16,21 @@
 export type LogLevel = 'debug' | 'info' | 'notice' | 'warning' | 'error' | 'critical' | 'alert' | 'emergency';
 
 /**
+ * Uppercase level labels rendered in line output, e.g. `orchestr.ERROR:`.
+ * Laravel: Monolog\Level::getName()
+ */
+export const LOG_LEVEL_NAMES: Record<LogLevel, string> = {
+  debug: 'DEBUG',
+  info: 'INFO',
+  notice: 'NOTICE',
+  warning: 'WARNING',
+  error: 'ERROR',
+  critical: 'CRITICAL',
+  alert: 'ALERT',
+  emergency: 'EMERGENCY',
+};
+
+/**
  * Severity weights (Monolog's numbering) used for threshold comparisons:
  * a message is only handled when its number is >= the channel's threshold.
  */
@@ -38,6 +53,14 @@ export function levelNumber(level: LogLevel | string): number {
 }
 
 /**
+ * Resolve the display name of a level, tolerating config strings; unknown
+ * severities are upper-cased verbatim the way Monolog reports them.
+ */
+export function levelName(level: LogLevel | string): string {
+  return isLogLevel(level) ? LOG_LEVEL_NAMES[level] : String(level).toUpperCase();
+}
+
+/**
  * Narrow an arbitrary config value onto a valid PSR-3 level name.
  */
 export function isLogLevel(value: unknown): value is LogLevel {
@@ -57,6 +80,8 @@ export interface LogRecord {
   message: string;
   /** Structured data behind the message (logger context + call context) */
   context: Record<string, any>;
+  /** Handler/processor data kept apart from user context (Monolog's `extra`) */
+  extra?: Record<string, any>;
   /** Logger label rendered in the line, usually the application name */
   name: string;
   /** Configured channel key the record belongs to, e.g. 'daily' */
@@ -82,11 +107,18 @@ export type LogProcessor = LogProcessorFunction | LogProcessorObject;
 /**
  * Where formatted log lines go: files, stderr, nowhere, or other handlers.
  * Laravel: Monolog\Handler\HandlerInterface
+ *
+ * `handle` and `close` are the only required members so plain record sinks
+ * (the ones tests build inline) keep satisfying the contract. The optional
+ * members model what Monolog's AbstractHandler/HandlerStack adds: a threshold
+ * (`isHandling`), a presentation (`getFormatter`/`setFormatter`) and, for the
+ * composite drivers, the nested handlers a group is built from.
  */
 export interface Handler {
   /**
    * Output (or delegate) a record. Implementations apply no level logic;
-   * thresholds are the Logger's job.
+   * thresholds are the Logger's job unless the handler declares its own
+   * `isHandling` (drivers do, so stack members keep independent levels).
    */
   handle(record: LogRecord): void;
 
@@ -94,6 +126,29 @@ export interface Handler {
    * Flush/release any resources the handler holds. Safe to call twice.
    */
   close(): void;
+
+  /**
+   * Whether this handler accepts the record's severity. Absent means the
+   * handler takes everything the logger forwards to it.
+   */
+  isHandling?(record: LogRecord): boolean;
+
+  /**
+   * The formatter deciding how a record looks on the page, when the handler
+   * owns one (file/stderr/slack drivers do; composites delegate to members).
+   */
+  getFormatter?(): Formatter;
+
+  /**
+   * Swap the presentation in place; the manager calls this while preparing a
+   * driver from configuration.
+   */
+  setFormatter?(formatter: Formatter): void;
+
+  /**
+   * Nested handlers for composite drivers (stack, what-failure-group).
+   */
+  getHandlers?(): Handler[];
 }
 
 /**

@@ -155,6 +155,7 @@ export { Notification as NotificationFacade } from './Facades/Notification';
 export { Broadcast as BroadcastFacade } from './Facades/Broadcast';
 export { Http as HttpFacade } from './Facades/Http';
 export { Context } from './Facades/Context';
+export { Log } from './Facades/Log';
 export { URL } from './Facades/URL';
 
 // Helpers
@@ -267,8 +268,37 @@ export type { Macro, MacroableStatics } from './Support/Traits/Macroable';
 // Logging
 export { Logger } from './Log/Logger';
 export type { LoggerOptions } from './Log/Logger';
+export { LogManager, LOG_DEFAULTS } from './Log/LogManager';
+export type { LoggingConfig, LogChannelConfig, LogRecordListener, DriverFactory } from './Log/LogManager';
+export { LogServiceProvider } from './Log/LogServiceProvider';
+export { MessageLogged } from './Log/Events/MessageLogged';
 export { LineFormatter } from './Log/Formatters/LineFormatter';
-export { LOG_LEVELS, levelNumber, isLogLevel } from './Log/Contracts/Logging';
+export { NormalizerFormatter } from './Log/Formatters/NormalizerFormatter';
+export { JsonFormatter } from './Log/Formatters/JsonFormatter';
+export { MessageFormatter } from './Log/Formatters/MessageFormatter';
+export { SlackFormatter } from './Log/Formatters/SlackFormatter';
+export { AbstractHandler } from './Log/Handlers/AbstractHandler';
+export { StreamHandler } from './Log/Handlers/StreamHandler';
+export { RotatingFileHandler } from './Log/Handlers/RotatingFileHandler';
+export { NullHandler } from './Log/Handlers/NullHandler';
+export { MemoryHandler } from './Log/Handlers/MemoryHandler';
+export { ErrorLogHandler } from './Log/Handlers/ErrorLogHandler';
+export { SyslogHandler, LOG_USER } from './Log/Handlers/SyslogHandler';
+export { SlackHandler } from './Log/Handlers/SlackHandler';
+export { PapertrailHandler } from './Log/Handlers/PapertrailHandler';
+export { GroupHandler } from './Log/Handlers/GroupHandler';
+export { WhatFailureGroupHandler } from './Log/Handlers/WhatFailureGroupHandler';
+export { fetchLogHttp } from './Log/Handlers/LogHttpClient';
+export { interpolate, toMessage, toText } from './Log/Message';
+export type { LogHttpClient, LogHttpPendingLike, LogHttpResponseLike } from './Log/Handlers/LogHttpClient';
+export type { SyslogClient } from './Log/Handlers/SyslogHandler';
+export type { PapertrailConnection } from './Log/Handlers/PapertrailHandler';
+export type { StreamHandlerOptions } from './Log/Handlers/StreamHandler';
+export type { RotatingFileHandlerOptions } from './Log/Handlers/RotatingFileHandler';
+export type { GroupHandlerOptions } from './Log/Handlers/GroupHandler';
+export type { WhatFailureGroupHandlerOptions } from './Log/Handlers/WhatFailureGroupHandler';
+export type { MessageFormatterOptions } from './Log/Formatters/MessageFormatter';
+export { LOG_LEVELS, LOG_LEVEL_NAMES, levelNumber, levelName, isLogLevel } from './Log/Contracts/Logging';
 export type {
   LogLevel,
   LogRecord,
