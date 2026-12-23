@@ -3631,6 +3631,80 @@ Num.fileSize(2_500_000, 1); // '2.4 MB' - binary units; Num.abbreviate, Num.perc
 
 `Number` intentionally shadows the JS global - alias it on import (`Number as Num`) if that clashes with your code.
 
+### Support Primitives
+
+The small utilities Laravel applications import constantly:
+
+```typescript
+import { Benchmark, Conditionable, Fluent, Macroable, Once, Pipeline, Sleep, Timebox } from '@orchestr-sh/orchestr';
+
+// Fluent - attribute bag with property, array and closure-method access
+const join = new Fluent({ type: 'left', on: (column: string) => `${column} is not null` });
+
+join.type; // 'left' (magic property read)
+join['table'] = 'users'; // array write
+join.on('email'); // calls the stored closure
+join.__call('where', 'active'); // records `where: 'active'`, returns the bag
+join.toJson(); // '{"type":"left","table":"users","where":"active"}' - functions drop out
+
+// Once - one callback, one result
+const memo = new Once<string>();
+
+memo.value(() => expensive()); // runs
+memo.value(() => expensive()); // the cached result
+once(() => expensive(), 'report-key'); // global instance, keyed slot; Once.flush() resets tests
+
+// Sleep - fake-based assertions, no wall-clock cost
+Sleep.fake();
+await Sleep.for(1).seconds().and(500).milliseconds();
+
+Sleep.assertSleptTimes(1);
+Sleep.assertSlept(1_500_000); // microseconds
+Sleep.assertSequence([Sleep.for(1).seconds().and(500).milliseconds()]);
+Sleep.assertNeverSlept(); // throws here
+Sleep.fake(false); // back to real sleeping
+
+// Timebox - a cooperative duration budget
+const box = new Timebox(5_000); // microseconds
+
+await box.call(async (t) => {
+  while (!t.timedOut) {
+    await nextChunk();
+  }
+});
+
+box.elapsed; // microseconds spent (frozen once the run ends)
+box.remaining; // microseconds left
+box.return('partial'); // settles an in-flight call() without killing the pending work
+
+// Benchmark - value plus duration
+const [result, milliseconds] = Benchmark.value(() => query());
+
+await Benchmark.measureAsync({ fast: a, slow: b }, 10); // { fast: 0.4, slow: 3.1 }
+
+// Conditionable - when/unless on anything
+new Collection([1, 2]).when(true, (items) => items.map((n) => n * 2));
+when(someObject, condition, (target) => target.patch(), (target) => target.fallback());
+
+// Macroable - runtime methods, bound to the calling instance
+class Report extends Macroable {}
+
+Report.macro('title', function (this: Report) {
+  return this.constructor.name;
+});
+
+Report.hasMacro('title'); // true
+Report.flushMacros();
+
+// Pipeline - the generic onion
+await new Pipeline(container)
+  .send(order)
+  .through([RateLimited, 'audit:write,read', (passable, next) => next(passable)])
+  .then((passable) => fulfil(passable));
+```
+
+`Sleep` is a thenable (await it, or call `.perform()` / `.then(cb)`), because JavaScript has no destructor to sleep in; an interval whose unit was never named (`Sleep.for(5)`) rejects with Laravel's "Unknown duration unit.". `Timebox` pads through `Sleep`, so a faked sleep makes the padding instant and observable. `Pipeline` accepts closures, `handle()`/`__invoke()` objects, `[instance, 'method']` pairs, classes and container binding names (`Name:arg1,arg2` included); `via('process')` changes the method it calls, `pipe()` appends, `thenReturn()` ends the onion with the passable, and `finally()` runs whatever the outcome. Exceptions raised in a pipe or the destination propagate to the caller. The root export `Pipeline` is this generic one; the HTTP middleware loop that `Kernel` and `Router` run is exported as `HttpPipeline` (still `Pipeline` at `@/Routing/Pipeline`).
+
 ### Global helpers
 
 Everything is import-based; nothing touches `globalThis`:
@@ -3645,6 +3719,7 @@ Everything is import-based; nothing touches `globalThis`:
 | `cookie()` / `cookie(name, value?, minutes?)` | The application cookie jar, or a cookie built from its defaults (require CookieServiceProvider). |
 | `hash(value)` / `encrypt()` / `decrypt()` / `auth(guard?)` / `mail()` / `http()` / `factory(Model, count?)` / `fake(...)` | Pass-throughs to the hashing, encryption, auth, mail, HTTP-client and factory subsystems; `http()` falls back to the process-wide client factory when no application bound one, the others throw a helpful error if their service provider isn't registered. |
 | `data_get() / data_set() / value() / tap() / throw_if() / throw_unless() / class_basename()` | Laravel's utility helpers, dot-notation aware. |
+| `once(callback, key?)` / `fluent(attributes?)` | The `Once` memo (global instance, keyed by callback identity or `key`; `Once.flush()` clears it) and a `Fluent` attribute bag. |
 | `__('key', replacements?)` / `trans(...)` / `trans_choice(key, count)` | Translator lookups with `:name` replacement and count-selected plural forms (see Localization). |
 | `optional(value)` | Null-safe proxy: `optional(user).get('profile.bio')`, plus chained property access, `.value`, `.call()`, `.collect()`. |
 | `now()` / `today()` | Plain `Date`s (`today()` at local midnight) - there is no Carbon-style chain. |
@@ -5966,7 +6041,7 @@ npx orchestr deploy:rollback              # point the project back to the previo
 - ✅ Localization (Translator with `:name` replacement, `|` pluralization & `{n}`/`[min,max]` specs, locale fallback chain, JSON + nested object/TS language files, `package::file.key` namespaces, `__()` / `trans_choice()`, `Lang` facade, `Accept-Language` middleware, translated validation messages, `lang:publish`)
 - ✅ Broadcasting (`Broadcast` facade / `broadcast()` helper - log/null/pusher drivers over the HTTP client, `ShouldBroadcast`/`ShouldBroadcastNow` events with `broadcastOn`/`broadcastAs`/`broadcastWith`/`broadcastWhen`/`broadcastQueue`, channel + presence authorization callbacks, the `/broadcasting/auth` controller & route helper, queued delivery through the queue subsystem, and `Broadcast::fake()` assertions)
 - ✅ Testing Framework (TestCase over the real Kernel, RefreshDatabase/DatabaseTransactions, response & database assertions, acting-as, service fakes, time travel)
-- ✅ Collections (`Array`-subclass with the Laravel method surface, `EnsembleCollection`) & Support utilities (`Str`, `Arr`, `Number`, global helpers)
+- ✅ Collections (`Array`-subclass with the Laravel method surface, `EnsembleCollection`) & Support utilities (`Str`, `Arr`, `Number`, global helpers, `Fluent`, `Once`, `Sleep` (faked sleeps + assertions), `Timebox`, `Benchmark`, `Conditionable` / `Macroable` traits, generic `Pipeline`)
 - ✅ Timestamps
 - ✅ @DynamicRelation Decorator
 - ✅ Console Kernel (40+ built-in commands) & Symphony Deploy Tooling (SSH/SCP atomic releases, PM2, provisioning, rollback)

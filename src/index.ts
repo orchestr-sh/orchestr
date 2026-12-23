@@ -81,7 +81,8 @@ export { Container } from './Container/Container';
 
 // Routing
 export { Router } from './Routing/Router';
-export { Pipeline } from './Routing/Pipeline';
+export { Pipeline } from './Support/Pipeline';
+export { Pipeline as HttpPipeline } from './Routing/Pipeline';
 export { Route as RouteClass } from './Routing/Route';
 export { Request } from './Routing/Request';
 export type { ParseBodyOptions, ProxyTrust } from './Routing/Request';
@@ -159,6 +160,7 @@ export {
   data_set,
   value,
   tap,
+  once,
   optional,
   Optional,
   throw_if,
@@ -200,6 +202,38 @@ export { Stringable } from './Support/Stringable';
 export { Arr } from './Support/Arr';
 export type { ArrayLikeOrRecord } from './Support/Arr';
 export { Number } from './Support/Number';
+export { Fluent, fluent } from './Support/Fluent';
+export type { FluentAttributes } from './Support/Fluent';
+export { Once } from './Support/Once';
+export { Sleep } from './Support/Sleep';
+export type { SleepDurationLike, SleepExpectation, SleepInterval, SleepLike } from './Support/Sleep';
+export { Timebox } from './Support/Timebox';
+export { Benchmark } from './Support/Benchmark';
+export type { BenchmarkResult, Benchmarkable, Benchmarkables } from './Support/Benchmark';
+export type { PipeDefinition, PipeClosure, PipeNext, PipeObject } from './Support/Pipeline';
+
+// Support Traits
+export {
+  Conditionable,
+  HigherOrderWhenProxy,
+  applyCondition,
+  applyConditionable,
+  when,
+  unless,
+} from './Support/Traits/Conditionable';
+export type { ConditionCallback, ConditionValue, ConditionableInstance } from './Support/Traits/Conditionable';
+export {
+  Macroable,
+  applyMacroable,
+  flushMacros,
+  getMacro,
+  hasMacro,
+  macroCall,
+  mixinMacros,
+  registerMacro,
+  staticMacroCall,
+} from './Support/Traits/Macroable';
+export type { Macro, MacroableStatics } from './Support/Traits/Macroable';
 
 // Logging
 export { Logger } from './Log/Logger';
