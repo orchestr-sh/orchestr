@@ -7,6 +7,7 @@
  * on them - do not exist on MySQL itself.
  */
 
+import type { JoinType } from '@/Database/Contracts/QueryBuilderInterface';
 import type { Expression } from '@/Database/Query/Expression';
 import { MySqlGrammar } from './MySqlGrammar';
 
@@ -26,5 +27,26 @@ export class MariaDbGrammar extends MySqlGrammar {
    */
   compileVectorDistanceExpression(column: string | Expression): string {
     return `vec_distance_cosine(${this.wrap(column)}, vec_fromtext(?))`;
+  }
+
+  /**
+   * MariaDB has no lateral derived tables yet, so the clause that names them
+   * has to fail rather than emit SQL the server would reject.
+   * Laravel: MariaDbGrammar::compileJoinLateral()
+   */
+  compileJoinLateral(type: JoinType, expression: string): string {
+    throw new Error('This database engine does not support lateral joins.');
+  }
+
+  /**
+   * MariaDB's `json_value()` reads scalars but answers NULL for objects and
+   * arrays, so the selector falls back to `json_query()` for those.
+   * Laravel: MariaDbGrammar::wrapJsonSelector()
+   */
+  protected wrapJsonSelector(value: string): string {
+    const [field, path] = this.wrapJsonFieldAndPath(value);
+
+    // json_value() returns null for objects and arrays, so fall back to json_query()...
+    return `coalesce(json_value(${field}${path}), json_query(${field}${path}))`;
   }
 }
