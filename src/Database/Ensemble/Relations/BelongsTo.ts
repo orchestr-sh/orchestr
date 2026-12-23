@@ -318,6 +318,17 @@ export class BelongsTo<TRelated extends Ensemble, TParent extends Ensemble> exte
   }
 
   /**
+   * Get the relationship for eager loading
+   *
+   * The single-owner `get()` override above reads one parent's row; an eager
+   * load of many parents must still return every owner row, or the matcher
+   * has nothing to spread across them.
+   */
+  async getEager(): Promise<TRelated[]> {
+    return BelongsTo.noConstraints(() => this.query.get());
+  }
+
+  /**
    * Update the parent model on the relationship
    *
    * A child without a foreign key owns no row to write: the constraint is only

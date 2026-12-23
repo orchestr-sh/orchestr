@@ -339,6 +339,24 @@ const only = await User.sole(); // throws if the query is not exactly one row
 const ada = await User.firstWhere('name', 'Ada');
 const name = await User.value('name');
 const emails = await User.pluck('email');
+const keyed = await User.pluck('email', 'id'); // ...or under another column
+const firstOrFail = await User.query().firstOrFail(); // ...or the exception
+const votes = await User.query().valueOrFail('votes'); // ...one column, loudly
+
+// Reading in bulk, without loading the table into memory
+const byId = await User.query().findMany([1, 2, 3]); // empty ids never query
+const keys = await User.query().where('active', true).modelKeys(); // keys only
+const page = await User.query().getModels(); // hydrate, skip the eager loads
+const rows = await User.query().toBase().get(); // plain rows, scopes applied
+
+// Walk large result sets lazily (see also Query Builder Methods)
+for await (const post of Post.query().lazy(500)) {
+  await handle(post); // one page fetched per pull, eager loads included
+}
+for await (const post of Post.query().cursor()) {
+  await handle(post); // one statement, models hydrated as you go
+}
+await Post.query().chunkById(500, async (posts) => handle(posts)); // keyset pages: stable under inserts
 
 // Instance writes
 await user.increment('votes', 2); // UPDATE ... SET votes = votes + 2, memory follows
@@ -351,6 +369,8 @@ await user.saveOrFail(); // in a transaction; a cancelled event throws
 // Comparing and reloading
 user.is(other); // same class, same key - not the same object
 const current = await user.fresh(); // what the table holds, as its own instance
+await user.refresh(); // this instance re-read, and its loaded relations with it
+await user.refreshForUpdate(); // ...reading through a FOR UPDATE lock (dialect permitting)
 
 // Quiet, briefly
 await user.withoutTimestamps(async () => user.save()); // the row's clock does not move
@@ -374,6 +394,8 @@ user.isClean(); // nothing waiting to be written
 ```
 
 `increment()` and `decrement()` hand the arithmetic to the database (`votes = votes + ?`), so two processes adding to the same column add up rather than overwrite; the model mirrors the amount it asked for, and only the columns that were written stop being dirty. `firstOrCreate`, `createOrFirst` and `updateOrCreate` all run through one find-or-write path, so the search and the merged attributes are built the same way in each case.
+
+`refresh()` re-reads the row - with the global scopes off, since the row is addressed by its key, not by a listing - and then re-runs the eager load for every relation the model already carries, so the children move with the parent; pivot rows are not relations a model can re-query and stay put. `refreshForUpdate()` does the same through a locked read; dialects without row locks (SQLite) compile the lock away. On the bulk side, `lazy`/`lazyById`/`cursor` hand back `LazyCollection`s that fetch only as the consumer pulls - a page per pull, or one streamed statement for `cursor` - and `chunkById` moves its window by the last key seen, so rows written while the walk runs can never shift a page out from under it.
 
 ### Attribute Casting
 
@@ -496,6 +518,15 @@ const users = await User.query().with('posts').get();
 
 // Nested eager loading
 const posts = await Post.query().with('user.posts').get();
+
+// ...constrained, listed in any spelling `with` shares with `load`
+await User.query()
+  .with({ posts: (q: any) => q.getQuery().where('published', true) })
+  .get();
+await Post.query().with('comments:body,votes').get(); // select the relation's columns too
+
+// And onto a model you already have - same machinery, one query per level
+await user.load('posts.comments');
 ```
 
 ### Many-to-Many
@@ -4083,8 +4114,10 @@ Parameters resolve by explicit override first, then by reflected type through th
 ```typescript
 // Query
 User.query()              // Get query builder
-User.find(id)             // Find by primary key
+User.find(id)             // Find by primary key (or findMany with a list of keys)
 User.findOrFail(id)       // Find or throw error
+User.findOr(id, () => …)  // Find, or answer with the callback's result
+User.findMany(ids)        // One whereIn read; empty keys never query
 User.findOrNew(id)        // Find, or a model carrying that key
 User.all()                // Get all records
 User.create(data)         // Create and save
@@ -4095,16 +4128,19 @@ User.firstOrNew(attrs, values)      // First match, or an unsaved instance
 User.firstWhere(column, operator, value)
 User.sole()               // Exactly one row, or an exception
 User.value('name')        // One column off the first row
-User.pluck('email')       // One column off every row
+User.valueOrFail('name')  // ...or the exception, when there is no row
+User.pluck('email')       // One column off every row (optionally keyed)
 User.destroy(ids)         // Delete each keyed model, events and all
 User.truncate()           // Empty the table
+User.onWriteConnection()  // Begin querying flagged for the write handle
 
 // Instance methods
 user.setAttribute(k, v)   // Mutate a tracked attribute (fill({...}) for many)
 user.save()               // Save changes
 user.saveOrFail()         // Save inside a transaction, throw if it was refused
 user.delete()             // Delete record
-user.refresh()            // Reload this instance from the database
+user.refresh()            // Reload this instance and its loaded relations
+user.refreshForUpdate()   // ...while locking the row (FOR UPDATE, per dialect)
 user.fresh()              // What the table holds now, as its own instance
 user.increment('votes', 2)// The row does the arithmetic; memory follows
 user.decrement('votes')   // ...and back down again
@@ -4117,6 +4153,8 @@ user.withoutEvents(async () => user.save())      // Nobody is notified
 user.unguard((model) => model.fill({ id: 7 }))   // Mass assignment off, briefly
 user.preventLazyLoading() // Reading an unloaded relation becomes an error
 user.shouldBeStrict()     // ...and reporting silently dropped attributes
+user.qualifyColumn('id')  // 'users.id' - qualified names pass through
+user.qualifyColumns(['id', 'posts.user_id'])
 
 // Serialization
 user.makeHidden(['token'])// Out of toObject()/toJSON()
@@ -4129,10 +4167,16 @@ user.getOriginal('name')  // The value that was read
 user.getChanges()         // What the last write put in the table
 user.wasChanged('name')   // ...and whether a column was one of them
 user.isClean()            // Nothing waiting to be written
+user.toJson()             // The serialized form as a JSON string
+user.toPrettyJson()       // ...indented
 
 // Relationships
-user.load('posts')        // Lazy load relationship
+user.load('posts')        // Eager load onto this model, one query per level
+user.load('posts.comments')            // ...nested paths included
+user.load({ posts: (q) => q.getQuery().where('published', true) }) // ...and constrained
+user.loadMissing('posts.comments')     // ...skipping what is already loaded
 user.loadCount('posts')   // Lazy load an aggregate of a relationship
+user.loadMorph('commentable', { Post: ['author'], Video: ['views'] }) // ...through the type column
 user.toObject()           // Convert to plain object
 ```
 
@@ -4175,9 +4219,38 @@ user.toObject()           // Convert to plain object
 .withSum('comments', 'votes')
 .withExists('comments')
 .firstWhere(column, operator, value)   // The one-row reads
+.find(id, columns)                     // Keys in, models out (or the exception)
+.findOrFail(id, columns)               // ...and it names the keys it missed
+.findOr(id, columns, callback)         // ...or answers with the callback
+.findMany(ids, columns)                // Empty keys never touch the database
+.firstOr(callback)                     // The first row, or the callback
+.firstOrFail(columns)                  // The first row, or the exception
 .sole(columns)                         // Exactly one row, or an exception
+.soleValue(column)                     // One column off the one row
 .value(column)                         // One column off the first row
-.pluck(column)                         // One column off every row
+.valueOrFail(column)                   // ...or the exception, when there is none
+.pluck(column, key)                    // One column off every row, cast-applied
+.modelKeys()                          // Just the keys, off the base query
+.all(columns)                          // Everything the (scoped) query matches
+.get(columns)                          // Models: hydrated, eager-loaded, aggregated
+.getModels(columns)                    // ...hydrated only, no eager loads
+.getModel()                            // The model instance being queried
+.getQuery()                            // The plain builder behind it
+.toBase()                              // ...with scopes applied; rows, not models
+.with('posts:id')                      // Nested lists, dot paths, ':' selects
+.withOnly(relations)                   // Replace the eager loads, keep the query
+.without('posts')                      // Take one eager load back off
+.withoutEagerLoads()                   // ...or all of them
+.getEagerLoads()                       // The name => constraint map as it stands
+.setEagerLoads(map)                    // ...and set it wholesale
+.withAttributes({ role: 'admin' })     // Hydrate with defaults, constrain too
+.withCasts({ payload: 'array' })       // Query-time casts on the hydrated rows
+.chunk(size, (models, page) => …)      // Ordered pages, stopped by `false`
+.chunkById(size, cb)                   // Keyset pages - stable under inserts
+.each(cb, size)                        // One model at a time, chunked underneath
+.lazy(size)                            // A LazyCollection; pages pulled on demand
+.lazyById(size)                        // ...walking the key, not the offset
+.cursor()                              // One statement, rows hydrated as pulled
 .increment(column, amount, extra)      // The row does the arithmetic
 .decrement(column, amount, extra)
 .destroy(keys)                         // Delete each keyed model, events and all
@@ -4281,6 +4354,8 @@ table.change(column)                // Redefine existing column(s)
 .with('relation')         // Eager load
 .with(['relation1', 'relation2'])
 .with({ relation: (q) => q.where(...) })
+.with({ posts: ['comments'] }) // ...nested lists and dot paths alike
+.with('relation:columns') // ...projecting the relation's columns
 
 // On the model query, for any relationship
 .has('relation')          // Keep rows the relation has rows for
@@ -4290,6 +4365,11 @@ table.change(column)                // Redefine existing column(s)
 .whereBelongsTo(model)    // ...by the related model of an inverse relation
 .withCount('relation')    // Eager load an aggregate of the relation
 .loadCount('relation')    // ...onto models you already have
+
+// On models you already have - the same eager machinery, keyed by their ids
+user.load('relation')                // one select per relation level, nested included
+user.loadMissing('relation.nested')  // ...only for what the model does not carry
+user.loadMorph('morphTo', { Post: ['relations'], Video: ['other'] }) // ...per morph type
 ```
 
 ### Available Relationships

@@ -175,9 +175,15 @@ export class MorphTo<TParent extends Ensemble> extends ChaperonesInverse<Ensembl
 
   /**
    * Get the eager loading results
+   *
+   * Nested paths registered on the relation ride along onto each type's own
+   * query, the way Laravel merges the relation query's eager loads into the
+   * per-type reads: a `commentable.images` load reaches every owner class
+   * that has the relation.
    */
   async getEager(): Promise<Ensemble[]> {
     const allResults: Ensemble[] = [];
+    const nested = this.query.getEagerLoads();
 
     for (const [type, ids] of this.dictionary.entries()) {
       const modelClass = MorphMap.getClass(type);
@@ -188,7 +194,13 @@ export class MorphTo<TParent extends Ensemble> extends ChaperonesInverse<Ensembl
       }
 
       const instance = new modelClass();
-      const models = await instance.newQuery().whereIn(this.ownerKey, Array.from(ids.keys())).get();
+      const ownerQuery = instance.newQuery();
+
+      if (Object.keys(nested).length > 0) {
+        ownerQuery.with(nested);
+      }
+
+      const models = await ownerQuery.whereIn(this.ownerKey, Array.from(ids.keys())).get();
 
       // Store in dictionary for matching
       for (const model of models) {

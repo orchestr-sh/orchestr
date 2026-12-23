@@ -15,6 +15,7 @@ import { resolveModelFactory } from '@/Database/Factories/HasFactory';
 import { getGlobalApp } from '@/Support/helpers';
 import type { CastDefinition } from './Casts';
 import type { SoftDeletes } from './SoftDeletes';
+import { createAggregateLoads, type AggregateRelations } from './Aggregates';
 import { Attribute, CastRegistry, DateCast, valuesEqual } from './Casts';
 import { HasRelationshipsMixin } from './Concerns/HasRelationships';
 import { EnsembleBuilder } from './EnsembleBuilder';
@@ -38,6 +39,7 @@ import {
 import { GlobalScopeRegistry } from './GlobalScopeRegistry';
 import { ObserverRegistry, type ObserverRegistration } from './Observers';
 import { ChaperoneRegistry } from './Relations/Concerns/ChaperonesInverse';
+import { MorphMap } from './Relations/MorphMap';
 import { type AnyGlobalScope } from './Scope';
 
 /**
@@ -782,9 +784,26 @@ export abstract class Ensemble extends HasRelationshipsMixin implements SoftDele
 
   /**
    * Convert the model to JSON
+   * Laravel: Eloquent\Model::toJson()
    */
   toJSON(): Record<string, any> {
     return this.toObject();
+  }
+
+  /**
+   * The model's serialized form as a JSON string
+   * Laravel: Eloquent\Model::toJson()
+   */
+  toJson(options?: number): string {
+    return JSON.stringify(this.toJSON(), null, options);
+  }
+
+  /**
+   * The model's serialized form as indented, human-readable JSON
+   * Laravel: Eloquent\Model::toPrettyJson()
+   */
+  toPrettyJson(options?: number): string {
+    return JSON.stringify(this.toJSON(), null, options ?? 4);
   }
 
   /**
@@ -810,6 +829,41 @@ export abstract class Ensemble extends HasRelationshipsMixin implements SoftDele
     // e.g., User -> users, BlogPost -> blog_posts
     const className = this.constructor.name;
     return this.pluralize(this.snake(className));
+  }
+
+  /**
+   * Name a column with the table it lives on
+   *
+   * A column that already names its table passes through untouched, so
+   * qualifying is idempotent and joined queries can name whichever table owns
+   * each column.
+   * Laravel: Eloquent\Model::qualifyColumn()
+   */
+  qualifyColumn(column: string): string {
+    if (column.includes('.')) {
+      return column;
+    }
+
+    return `${this.getTable()}.${column}`;
+  }
+
+  /**
+   * Name every column with the table it lives on
+   * Laravel: Eloquent\Model::qualifyColumns()
+   */
+  qualifyColumns(columns: string[]): string[] {
+    return columns.map((column) => this.qualifyColumn(column));
+  }
+
+  /**
+   * The class name stored in morph type columns for this model
+   *
+   * The morph map's alias when one is registered, the class name otherwise -
+   * the same value the relations write and `loadMorph` keys look up.
+   * Laravel: Eloquent\Model::getMorphClass()
+   */
+  getMorphClass(): string {
+    return MorphMap.getMorphedModel(this);
   }
 
   /**
@@ -953,6 +1007,18 @@ export abstract class Ensemble extends HasRelationshipsMixin implements SoftDele
   }
 
   /**
+   * Begin querying the model on the write connection
+   *
+   * Reads that must see the row exactly as the last write left it - a
+   * just-committed counter, a row about to be updated - ask for this instead of
+   * risking a lagging replica.
+   * Laravel: Eloquent\Model::onWriteConnection()
+   */
+  static onWriteConnection<T extends Ensemble>(this: { new (): T }): EnsembleBuilder<T> {
+    return (this as any).query().useWritePdo();
+  }
+
+  /**
    * Get a new factory instance for the model.
    *
    * The factory is resolved by convention - registerFactory(UserFactory)
@@ -1075,36 +1141,46 @@ export abstract class Ensemble extends HasRelationshipsMixin implements SoftDele
   }
 
   /**
-   * Find a model by its primary key
+   * Find a model by its primary key, or several by a list of keys
+   *
+   * A list of keys resolves through `findMany` at runtime the way Laravel's
+   * `find` fans out; the declared type covers the everyday single-key read.
+   * Laravel: Eloquent\Model::find()
    */
   static async find<T extends Ensemble>(this: { new (): T }, id: any, columns: string[] = ['*']): Promise<T | null> {
-    return (this as any)
-      .query()
-      .select(...columns)
-      .find(id);
+    return (this as any).query().find(id, columns);
   }
 
   /**
-   * Find a model by its primary key or throw an exception
+   * Find a model by its primary key or throw
+   *
+   * A list of keys requires every row to exist (missing ones are named in the
+   * exception); the declared type covers the everyday single-key read.
+   * Laravel: Eloquent\Builder::findOrFail()
    */
   static async findOrFail<T extends Ensemble>(this: { new (): T }, id: any, columns: string[] = ['*']): Promise<T> {
-    const model = await (this as any).find(id, columns);
-    if (!model) {
-      throw new Error(`Ensemble not found with id: ${id}`);
-    }
-    return model;
+    return (this as any).query().findOrFail(id, columns);
+  }
+
+  /**
+   * Find a model by its primary key or run a callback
+   * Laravel: Eloquent\Builder::findOr()
+   */
+  static async findOr<T extends Ensemble>(
+    this: { new (): T },
+    id: any,
+    columns?: string[] | (() => any),
+    callback?: () => any
+  ): Promise<any> {
+    return (this as any).query().findOr(id, columns, callback);
   }
 
   /**
    * Find multiple models by their primary keys
+   * Laravel: Eloquent\Model::findMany()
    */
   static async findMany<T extends Ensemble>(this: { new (): T }, ids: any[], columns: string[] = ['*']): Promise<T[]> {
-    const instance = new this();
-    return (this as any)
-      .query()
-      .select(...columns)
-      .whereIn(instance.getKeyName(), ids)
-      .get();
+    return (this as any).query().findMany(ids, columns);
   }
 
   /**
@@ -1304,11 +1380,19 @@ export abstract class Ensemble extends HasRelationshipsMixin implements SoftDele
   }
 
   /**
-   * Get a column's values from every matching record
+   * Get a single column's value from the first matching record, or throw
+   * Laravel: Eloquent\Builder::valueOrFail()
+   */
+  static async valueOrFail<T extends Ensemble>(this: { new (): T }, column: string): Promise<any> {
+    return (this as any).query().valueOrFail(column);
+  }
+
+  /**
+   * Get a column's values from every matching record, optionally keyed
    * Laravel: Eloquent\Model::pluck()
    */
-  static async pluck<T extends Ensemble>(this: { new (): T }, column: string): Promise<any[]> {
-    return (this as any).query().pluck(column);
+  static async pluck<T extends Ensemble>(this: { new (): T }, column: string, key?: string): Promise<any> {
+    return (this as any).query().pluck(column, key);
   }
 
   /**
@@ -1840,30 +1924,94 @@ export abstract class Ensemble extends HasRelationshipsMixin implements SoftDele
 
   /**
    * Reload the current model instance from the database
+   *
+   * The row is read back on the write connection with global scopes off - a
+   * row this model owns is still its row whether or not a scope still lists
+   * it - and every relation that was already loaded is re-fetched with it, so
+   * a refresh never leaves stale children behind.
+   * Laravel: Eloquent\Model::refresh()
    */
   async refresh(): Promise<this> {
     if (!this.exists) {
       return this;
     }
 
-    const query: EnsembleBuilder<any> = (this.constructor as any).query();
+    return this.refreshUsing(this.newQueryWithoutScopes());
+  }
 
-    // A trashed model still exists, so its row has to be read back with the
-    // soft-delete exclusion lifted.
-    if (this.usesSoftDeletes()) {
-      query.withTrashed();
+  /**
+   * Reload the current model instance while locking its row for an update
+   *
+   * The lock belongs to the statement that reads the row: within a
+   * transaction, whoever calls this first reads, locks, and then writes
+   * against what they just saw.
+   * Laravel: Eloquent\Model::refreshForUpdate()
+   */
+  async refreshForUpdate(): Promise<this> {
+    if (!this.exists) {
+      return this;
     }
 
-    const fresh = await query.find(this.getKey());
+    return this.refreshUsing(this.newQueryWithoutScopes().lockForUpdate());
+  }
+
+  /**
+   * The shared refresh path: read the row back through the given query, write
+   * the attributes onto this instance, and reload what was already loaded.
+   */
+  protected async refreshUsing(query: EnsembleBuilder<any>): Promise<this> {
+    const fresh = await query.useWritePdo().where(this.getKeyName(), '=', this.getKey()).first();
 
     if (!fresh) {
-      throw new Error('Ensemble not found');
+      throw new Error(`No query results for model [${this.constructor.name}] ${String(this.getKey())}`);
     }
 
-    this.attributes = (fresh as any).attributes;
+    this.setRawAttributes(fresh.getAttributes());
+
+    await this.reloadLoadedRelations();
+
     this.syncOriginal();
 
     return this;
+  }
+
+  /**
+   * Re-run the eager load for every relation this model already carries
+   *
+   * Pivot rows and attributes set by hand are left alone: neither is a
+   * relation the model can re-query through its own methods.
+   */
+  protected async reloadLoadedRelations(): Promise<void> {
+    const names = Object.keys(this.relations).filter(
+      (name) => typeof (this as any)[name] === 'function' && !Ensemble.carriesPivotRow(this.relations[name])
+    );
+
+    if (names.length === 0) {
+      return;
+    }
+
+    const query: EnsembleBuilder<any> = this.newQuery();
+    query.with(names);
+
+    await query.eagerLoadRelations([this]);
+  }
+
+  /**
+   * Whether a relation value is a pivot row (or a set of them) rather than a
+   * regular related model
+   */
+  protected static carriesPivotRow(value: any): boolean {
+    if (value === null || value === undefined || typeof value !== 'object') {
+      return false;
+    }
+
+    if ('pivotParent' in value) {
+      return true;
+    }
+
+    const items = Ensemble.walkModels(value);
+
+    return items.length > 0 && items.every((model) => 'pivotParent' in (model as any));
   }
 
   /**
@@ -1871,8 +2019,9 @@ export abstract class Ensemble extends HasRelationshipsMixin implements SoftDele
    *
    * `refresh()` rewrites this model in place; `fresh()` hands over what the
    * table holds now and leaves the caller's copy untouched, which is how a
-   * concurrent write becomes visible without losing the edits in hand.
-   * Laravel: Model::fresh()
+   * concurrent write becomes visible without losing the edits in hand. The
+   * read goes to the write connection so the freshest committed row answers.
+   * Laravel: Eloquent\Model::fresh()
    */
   async fresh(columns: string[] = ['*']): Promise<this | null> {
     if (!this.exists) {
@@ -1886,7 +2035,10 @@ export abstract class Ensemble extends HasRelationshipsMixin implements SoftDele
       query.withTrashed();
     }
 
-    return (await query.select(...columns).find(this.getKey())) as this | null;
+    return (await query
+      .useWritePdo()
+      .select(...columns)
+      .find(this.getKey(), ['*'])) as this | null;
   }
 
   /**
@@ -2340,6 +2492,18 @@ export abstract class Ensemble extends HasRelationshipsMixin implements SoftDele
   }
 
   /**
+   * Query this model with every global scope taken back off
+   *
+   * Reading a row the caller already addresses by key should not depend on
+   * scopes that filter listings - a trashed row, or one a published scope
+   * would hide, is still the row being reloaded.
+   * Laravel: Eloquent\Model::newQueryWithoutScopes()
+   */
+  newQueryWithoutScopes(): EnsembleBuilder<any> {
+    return this.newQuery().withoutGlobalScopes();
+  }
+
+  /**
    * Reading a relation that was never loaded is a violation, not a query
    *
    * The alternative is a page that issues one select per row and never says
@@ -2355,6 +2519,278 @@ export abstract class Ensemble extends HasRelationshipsMixin implements SoftDele
     throw new Error(
       `Lazy loading violation: the [${this.constructor.name}] model attempted to lazy load the [${relation}] relation.`
     );
+  }
+
+  // -------------------------------------------------------------------------
+  // Loading relations onto a model
+  // -------------------------------------------------------------------------
+
+  /**
+   * Eager load relations onto this model
+   *
+   * Every spelling `with()` takes works here - names, dotted paths, arrays, and
+   * a map of name to constraint callback - and the load runs through the same
+   * eager-loading machinery a query uses: one statement per relation level no
+   * matter how many models end up matched, nested paths included. A relation
+   * this model already carries is left alone; a model guarding against lazy
+   * loading still refuses an unloaded read.
+   * Laravel: Eloquent\Model::load()
+   */
+  async load(relations: string | string[] | Record<string, any>, ...rest: Array<string | string[]>): Promise<this> {
+    const query: EnsembleBuilder<any> = this.newQuery();
+    query.with(relations);
+
+    for (const more of rest) {
+      query.with(more);
+    }
+
+    const pending: Record<string, (query: any) => void> = {};
+
+    for (const [name, constraints] of Object.entries(query.getEagerLoads())) {
+      if (this.relationLoaded(name)) {
+        continue;
+      }
+
+      this.checkForLazyLoadingViolation(name);
+      pending[name] = constraints;
+    }
+
+    if (Object.keys(pending).length > 0) {
+      query.setEagerLoads(pending);
+      await query.eagerLoadRelations([this]);
+    }
+
+    return this;
+  }
+
+  /**
+   * Eager load the relations this model does not carry yet
+   *
+   * Loaded relations are not re-queried; a path nested under one that is
+   * loaded (`posts.comments` when posts came back with `with()`) is pushed
+   * straight into the related models instead of walking the parents again.
+   * Laravel: Eloquent\Model::loadMissing()
+   */
+  async loadMissing(
+    relations: string | string[] | Record<string, any>,
+    ...rest: Array<string | string[]>
+  ): Promise<this> {
+    const probe: EnsembleBuilder<any> = this.newQuery();
+    probe.with(relations);
+
+    for (const more of rest) {
+      probe.with(more);
+    }
+
+    const pending: Record<string, (query: any) => void> = {};
+    const intoLoaded: Record<string, (query: any) => void> = {};
+
+    for (const [name, constraints] of Object.entries(probe.getEagerLoads())) {
+      if (this.relationLoaded(name)) {
+        continue;
+      }
+
+      const top = name.split('.')[0];
+
+      if (name === top || !this.relationLoaded(top)) {
+        pending[name] = constraints;
+      } else {
+        intoLoaded[name] = constraints;
+      }
+    }
+
+    for (const name of [...Object.keys(pending), ...Object.keys(intoLoaded)]) {
+      this.checkForLazyLoadingViolation(name);
+    }
+
+    if (Object.keys(pending).length > 0) {
+      const query: EnsembleBuilder<any> = this.newQuery();
+      query.setEagerLoads(pending);
+
+      await query.eagerLoadRelations([this]);
+    }
+
+    for (const [name, constraints] of Object.entries(intoLoaded)) {
+      const [top, ...tail] = name.split('.');
+      const related = Ensemble.walkModels(this.getRelation(top));
+
+      if (related.length === 0) {
+        continue;
+      }
+
+      const nested: EnsembleBuilder<any> = related[0].newQuery();
+      nested.setEagerLoads({ [tail.join('.')]: constraints });
+
+      await nested.eagerLoadRelations(related);
+    }
+
+    return this;
+  }
+
+  /**
+   * Eager load aggregate values of relations onto this model
+   *
+   * The same descriptors `withCount` and friends register on a query run here,
+   * so relation arrays, `name as alias` spellings, and constraint callbacks
+   * mean the same thing on both sides.
+   * Laravel: Eloquent\Model::loadAggregate()
+   */
+  async loadAggregate(type: string, relations: AggregateRelations, column: string = '*'): Promise<this> {
+    await this.newQuery().loadAggregates([this as any], createAggregateLoads(type, relations, column));
+
+    return this;
+  }
+
+  /**
+   * Load the number of related rows onto this model
+   */
+  async loadCount(relations: AggregateRelations): Promise<this> {
+    return this.loadAggregate('count', relations);
+  }
+
+  /**
+   * Load the sum of a related column onto this model
+   */
+  async loadSum(relations: AggregateRelations, column: string): Promise<this> {
+    return this.loadAggregate('sum', relations, column);
+  }
+
+  /**
+   * Load the average of a related column onto this model
+   */
+  async loadAvg(relations: AggregateRelations, column: string): Promise<this> {
+    return this.loadAggregate('avg', relations, column);
+  }
+
+  /**
+   * Load the smallest value of a related column onto this model
+   */
+  async loadMin(relations: AggregateRelations, column: string): Promise<this> {
+    return this.loadAggregate('min', relations, column);
+  }
+
+  /**
+   * Load the largest value of a related column onto this model
+   */
+  async loadMax(relations: AggregateRelations, column: string): Promise<this> {
+    return this.loadAggregate('max', relations, column);
+  }
+
+  /**
+   * Load whether this model has related rows onto it
+   */
+  async loadExists(relations: AggregateRelations): Promise<this> {
+    return this.loadAggregate('exists', relations);
+  }
+
+  /**
+   * Load relations onto the model a polymorphic inverse relation points at
+   *
+   * The caller names what to load per possible owner, by class name or by morph
+   * alias; the row's own type column decides which entry runs, so
+   * `loadMorph('commentable', { Post: ['author'], Video: ['views'] })` reaches
+   * through one morph relation into whichever relation the type actually is.
+   * Laravel: Eloquent\Model::loadMorph()
+   */
+  async loadMorph(relation: string, relations: Record<string, AggregateRelations>): Promise<this> {
+    const related = await this.morphOwnerFor(relation);
+
+    if (!related) {
+      return this;
+    }
+
+    await related.load(this.relationsForOwner(related, relations));
+
+    return this;
+  }
+
+  /**
+   * Load aggregates onto the model a morph relation points at
+   * Laravel: Eloquent\Model::loadMorphAggregate()
+   */
+  async loadMorphAggregate(
+    relation: string,
+    relations: Record<string, AggregateRelations>,
+    column: string,
+    type: string
+  ): Promise<this> {
+    const related = await this.morphOwnerFor(relation);
+
+    if (!related) {
+      return this;
+    }
+
+    await related.loadAggregate(type, this.relationsForOwner(related, relations), column);
+
+    return this;
+  }
+
+  /**
+   * Load relation counts onto the model a morph relation points at
+   */
+  async loadMorphCount(relation: string, relations: Record<string, AggregateRelations>): Promise<this> {
+    return this.loadMorphAggregate(relation, relations, '*', 'count');
+  }
+
+  /**
+   * Load a related column's sum onto the model a morph relation points at
+   */
+  async loadMorphSum(relation: string, relations: Record<string, AggregateRelations>, column: string): Promise<this> {
+    return this.loadMorphAggregate(relation, relations, column, 'sum');
+  }
+
+  /**
+   * Load a related column's average onto the model a morph relation points at
+   */
+  async loadMorphAvg(relation: string, relations: Record<string, AggregateRelations>, column: string): Promise<this> {
+    return this.loadMorphAggregate(relation, relations, column, 'avg');
+  }
+
+  /**
+   * Load a related column's minimum onto the model a morph relation points at
+   */
+  async loadMorphMin(relation: string, relations: Record<string, AggregateRelations>, column: string): Promise<this> {
+    return this.loadMorphAggregate(relation, relations, column, 'min');
+  }
+
+  /**
+   * Load a related column's maximum onto the model a morph relation points at
+   */
+  async loadMorphMax(relation: string, relations: Record<string, AggregateRelations>, column: string): Promise<this> {
+    return this.loadMorphAggregate(relation, relations, column, 'max');
+  }
+
+  /**
+   * Load relation existence onto the model a morph relation points at
+   */
+  async loadMorphExists(relation: string, relations: Record<string, AggregateRelations>): Promise<this> {
+    return this.loadMorphAggregate(relation, relations, '*', 'exists');
+  }
+
+  /**
+   * The owner model behind a polymorphic inverse relation, loaded if it was
+   * not loaded yet - an owner that does not exist answers null and nothing is
+   * loaded for it.
+   */
+  protected async morphOwnerFor(relation: string): Promise<Ensemble | null> {
+    let owner = this.getRelation(relation);
+
+    if (owner === undefined) {
+      await this.load(relation);
+      owner = this.getRelation(relation);
+    }
+
+    return owner instanceof Ensemble ? owner : null;
+  }
+
+  /**
+   * The entry in a per-type relation map that names this owner's class
+   * Laravel: `$relations[$model::class] ?? $relations[$model->getMorphClass()]`
+   */
+  protected relationsForOwner(owner: Ensemble, relations: Record<string, AggregateRelations>): AggregateRelations {
+    const byClass = (owner.constructor as { name: string }).name;
+
+    return relations[byClass] ?? relations[owner.getMorphClass()] ?? [];
   }
 
   /**

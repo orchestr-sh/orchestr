@@ -15,13 +15,16 @@ import { Cursor, InvalidCursorException } from '@/Pagination/Cursor';
 import { CursorPaginator } from '@/Pagination/CursorPaginator';
 import { LengthAwarePaginator } from '@/Pagination/LengthAwarePaginator';
 import { Paginator } from '@/Pagination/Paginator';
+import { LazyCollection } from '@/Support/LazyCollection';
 import { Str } from '@/Support/Str';
+import type { CastDefinition } from './Casts';
 import { aggregateFunction, createAggregateLoads, type AggregateLoad, type AggregateRelations } from './Aggregates';
 import { Ensemble } from './Ensemble';
 import { EnsembleCollection } from './EnsembleCollection';
 import { GlobalScopeRegistry } from './GlobalScopeRegistry';
 import { Relation } from './Relations';
 import { BelongsTo } from './Relations/BelongsTo';
+import { BelongsToMany } from './Relations/BelongsToMany';
 import { SoftDeletingScope } from './SoftDeletingScope';
 
 /**
@@ -73,6 +76,18 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
    * Aggregate columns eager loaded onto the models of this query
    */
   protected aggregateLoads: AggregateLoad[] = [];
+
+  /**
+   * Attributes merged into every model this builder creates
+   * Laravel: Eloquent\Builder::$pendingAttributes
+   */
+  protected pendingAttributes: Record<string, any> = {};
+
+  /**
+   * Casts applied to hydrated models at query time by `withCasts()`
+   * Laravel: Eloquent\Builder::withCasts()
+   */
+  protected queryCasts: Record<string, CastDefinition> = {};
 
   constructor(adapter: DatabaseAdapter, grammar: QueryGrammar, model: T) {
     super(adapter, grammar);
@@ -225,10 +240,100 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
   }
 
   /**
-   * Find a model by its primary key
+   * Find a model by its primary key, or a list of models by their keys
+   * (the base builder only ever addresses one row, so the widened return type
+   * is declared loosely and the array shape is documented per call).
+   * Laravel: Eloquent\Builder::find()
    */
-  async find(id: any): Promise<T | null> {
-    return this.where(this.model.getKeyName(), '=', id).first();
+  async find(id: any, columns: string[] = ['*']): Promise<any> {
+    if (Array.isArray(id)) {
+      return this.findMany(id, columns);
+    }
+
+    return this.where(this.model.getKeyName(), '=', id).first(columns);
+  }
+
+  /**
+   * Find multiple models by their primary keys
+   *
+   * No keys means nothing to look for: the empty set comes back without a
+   * query, the way `whereIn` of nothing would match nothing anyway.
+   * Laravel: Eloquent\Builder::findMany()
+   */
+  async findMany(ids: any[], columns: string[] = ['*']): Promise<T[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+
+    return this.clone().whereIn(this.model.getKeyName(), ids).get(columns);
+  }
+
+  /**
+   * Find a model by its primary key or throw
+   *
+   * With a list of keys every one must come back: a missing key is named in the
+   * exception, the way Laravel reports the difference between what was asked
+   * for and what was found.
+   * Laravel: Eloquent\Builder::findOrFail()
+   */
+  async findOrFail(id: any, columns: string[] = ['*']): Promise<T | T[]> {
+    const result = await this.find(id, columns);
+
+    if (Array.isArray(id)) {
+      const found = new Set((result as T[]).map((model) => model.getKey()));
+      const missing = [...new Set(id)].filter((key) => !found.has(key));
+
+      if (missing.length > 0) {
+        throw this.notFound(missing);
+      }
+
+      return result as T[];
+    }
+
+    if (result === null) {
+      throw this.notFound([id]);
+    }
+
+    return result;
+  }
+
+  /**
+   * Find a model by its primary key or run a callback
+   *
+   * The callback's result stands in for the missing row; the columns argument
+   * may be omitted and the callback moved up, exactly as `findOr` reads in
+   * Laravel.
+   * Laravel: Eloquent\Builder::findOr()
+   */
+  async findOr<R = any>(
+    id: any,
+    columns?: string[] | (() => R | Promise<R>),
+    callback?: () => R | Promise<R>
+  ): Promise<T | T[] | R> {
+    let names: string[] = ['*'];
+    let fallback = callback;
+
+    if (typeof columns === 'function') {
+      fallback = columns;
+      names = ['*'];
+    } else if (Array.isArray(columns)) {
+      names = columns;
+    }
+
+    const model = await this.find(id, names);
+
+    return model !== null ? model : ((await fallback?.()) as R);
+  }
+
+  /**
+   * The exception for rows that were searched for and never found
+   * Laravel: ModelNotFoundException
+   */
+  protected notFound(ids: any[]): Error {
+    const name = (this.model.constructor as { name: string }).name;
+    const suffix = ids.map((id) => String(id)).join(', ');
+
+    return new Error(`No query results for model [${name}]${suffix ? ` ${suffix}` : ''}`);
   }
 
   /**
@@ -248,7 +353,7 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
     const model = this.model.constructor as { name: string };
 
     if (results.length === 0) {
-      throw new Error(`No query results for model [${model.name}]`);
+      throw this.notFound([]);
     }
 
     if (results.length > 1) {
@@ -291,14 +396,19 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
 
   /**
    * Execute the query and get all results
+   *
+   * A caller-supplied column list only counts when the query has not already
+   * selected explicitly - the same precedence Eloquent gives an earlier
+   * `select()` over the argument.
+   * Laravel: Eloquent\Builder::get()
    */
-  async get(): Promise<T[]> {
+  async get(columns: string[] = ['*']): Promise<T[]> {
     this.applyScopes();
+    this.applyColumns(columns);
 
-    const results = await super.get();
-    const models = this.hydrate(results);
+    const models = await this.getModels();
 
-    if (Object.keys(this.eagerLoad).length > 0) {
+    if (models.length > 0) {
       await this.eagerLoadRelations(models);
     }
 
@@ -310,11 +420,77 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
   }
 
   /**
+   * Get the hydrated models without eager loading
+   * Laravel: Eloquent\Builder::getModels()
+   */
+  async getModels(columns: string[] = ['*']): Promise<T[]> {
+    this.applyScopes();
+    this.applyColumns(columns);
+
+    const rows = await super.get();
+
+    return this.hydrate(rows);
+  }
+
+  /**
+   * Honor an explicit `select()` over the caller's column list
+   */
+  protected applyColumns(columns: string[]): void {
+    const defaultStar = columns.length === 1 && columns[0] === '*';
+
+    if (defaultStar) {
+      return;
+    }
+
+    const alreadySelected = this._columns.length !== 1 || this._columns[0] !== '*';
+
+    if (!alreadySelected) {
+      this.select(...columns);
+    }
+  }
+
+  /**
    * Get the first record
    */
-  async first(): Promise<T | null> {
-    const results = await this.limit(1).get();
+  async first(columns: string[] = ['*']): Promise<T | null> {
+    const results = await this.limit(1).get(columns);
     return results[0] || null;
+  }
+
+  /**
+   * Get the first record or throw
+   * Laravel: Eloquent\Builder::firstOrFail()
+   */
+  async firstOrFail(columns: string[] = ['*']): Promise<T> {
+    const model = await this.first(columns);
+
+    if (model === null) {
+      throw this.notFound([]);
+    }
+
+    return model;
+  }
+
+  /**
+   * Get the first record or run a callback
+   *
+   * The callback may arrive in the columns slot, which is how Laravel spells
+   * `firstOr(fn)` when the column list does not matter.
+   * Laravel: Eloquent\Builder::firstOr()
+   */
+  async firstOr<R = any>(columns?: string[] | (() => R | Promise<R>), callback?: () => R | Promise<R>): Promise<T | R> {
+    let names: string[] = ['*'];
+    let fallback = callback;
+
+    if (typeof columns === 'function') {
+      fallback = columns;
+    } else if (Array.isArray(columns)) {
+      names = columns;
+    }
+
+    const model = await this.first(names);
+
+    return model !== null ? model : ((await fallback?.()) as R);
   }
 
   /**
@@ -323,21 +499,79 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
    * The plain builder would pluck the value out of the result row; here the
    * row is already a model, so the value is read through `getAttribute()` and
    * the column's casts and accessors apply the way they do everywhere else.
+   * A qualified column is read by its attribute name, which is what the
+   * hydrated row carries it under.
    * Laravel: Eloquent\Builder::value()
    */
   async value(column: string): Promise<any> {
-    const model = await this.select(column).first();
+    const model = await this.first([column]);
 
-    return model ? model.getAttribute(column) : null;
+    return model ? model.getAttribute(EnsembleBuilder.attributeOf(column)) : null;
   }
 
   /**
-   * Read one column off every matching row
+   * Read one column off the first matching row or throw
+   * Laravel: Eloquent\Builder::valueOrFail()
    */
-  async pluck(column: string): Promise<any[]> {
-    const models = await this.select(column).get();
+  async valueOrFail(column: string): Promise<any> {
+    const model = await this.firstOrFail([column]);
 
-    return models.map((model) => model.getAttribute(column));
+    return model.getAttribute(EnsembleBuilder.attributeOf(column));
+  }
+
+  /**
+   * Read one column off the sole matching row
+   *
+   * No row is a missing record and a second row is an ambiguous one; either
+   * way the value is refused rather than guessed at.
+   * Laravel: Eloquent\Builder::soleValue()
+   */
+  async soleValue(column: string): Promise<any> {
+    const model = await this.sole([column]);
+
+    return model.getAttribute(EnsembleBuilder.attributeOf(column));
+  }
+
+  /**
+   * The attribute name a (possibly qualified) column is read under
+   */
+  protected static attributeOf(column: string): string {
+    const dot = column.lastIndexOf('.');
+
+    return dot === -1 ? column : column.slice(dot + 1);
+  }
+
+  /**
+   * Read one column off every matching row, optionally keyed by another
+   *
+   * The statement runs against the base query: plucked values are read through
+   * the model's attribute path - casts and accessors included - but the rows
+   * are never turned into models, so no retrieved events fire and no eager
+   * loads run for a list of values.
+   * Laravel: Eloquent\Builder::pluck()
+   */
+  async pluck(column: string, key?: string): Promise<any> {
+    const query = this.toBase();
+    query.select(...(key === undefined ? [column] : [column, key]));
+
+    const rows = await query.get();
+    const attribute = EnsembleBuilder.attributeOf(column);
+    const keyAttribute = key === undefined ? undefined : EnsembleBuilder.attributeOf(key);
+
+    const read = (row: any): any =>
+      this.model.newInstance({ [attribute]: row[attribute] }, true).getAttribute(attribute);
+
+    if (keyAttribute === undefined) {
+      return rows.map(read);
+    }
+
+    const keyed: Record<string, any> = {};
+
+    for (const row of rows) {
+      keyed[String(row[keyAttribute])] = read(row);
+    }
+
+    return keyed;
   }
 
   /**
@@ -353,9 +587,15 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
   protected newModelInstance(attributes: Record<string, any> = {}, exists: boolean = false): T {
     const ModelClass = this.model.constructor as new (attributes: Record<string, any>, fromDatabase: boolean) => T;
     // Pass true for fromDatabase to bypass fillable/guarded checks when hydrating from DB
-    const instance = new ModelClass(attributes, exists);
+    const instance = new ModelClass({ ...this.pendingAttributes, ...attributes }, exists);
     (instance as any).exists = exists;
     (instance as any).syncOriginal();
+
+    // Query-time casts join the class's own for every row this builder
+    // produces, which is what makes `withCasts` visible on read.
+    if (Object.keys(this.queryCasts).length > 0) {
+      (instance as any).runtimeCasts = { ...this.queryCasts, ...(instance as any).runtimeCasts };
+    }
 
     // Fire retrieved event if this is from database
     if (exists) {
@@ -396,54 +636,324 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
 
   /**
    * Set the relationships that should be eager loaded
+   *
+   * Accepts every shape Eloquent does: one name, a list of names, dotted
+   * paths, a map of name to constraint callback, and nested lists - each
+   * spelling ends up in the same flat `name` => constraint map the loader
+   * walks, with constraints for a repeated name combined rather than replaced.
+   * Laravel: Eloquent\Builder::with()
    */
-  with(relations: string | string[] | Record<string, (query: any) => void>): this {
-    if (typeof relations === 'string') {
-      this.eagerLoad[relations] = () => {};
-    } else if (Array.isArray(relations)) {
-      for (const relation of relations) {
-        this.eagerLoad[relation] = () => {};
-      }
-    } else {
-      for (const [relation, callback] of Object.entries(relations)) {
-        this.eagerLoad[relation] = callback;
-      }
+  with(relations: string | string[] | Record<string, any>, callback?: (query: any) => void): this {
+    const parsed =
+      typeof relations === 'string' && callback !== undefined
+        ? this.parseWithRelations({ [relations]: callback })
+        : this.parseWithRelations(relations);
+
+    for (const [name, constraints] of Object.entries(parsed)) {
+      const existing = this.eagerLoad[name];
+
+      this.eagerLoad[name] = existing ? this.combineConstraints([existing, constraints]) : constraints;
     }
 
     return this;
   }
 
   /**
-   * Eager load the relationships for the models
+   * Set the relationships that should be eager loaded, dropping every other
+   * eager load already on the query
+   *
+   * Only the relation map changes: the base query, its wheres and its columns
+   * stay exactly as they were.
+   * Laravel: Eloquent\Builder::withOnly()
    */
-  protected async eagerLoadRelations(models: T[]): Promise<void> {
-    for (const [name, constraints] of Object.entries(this.eagerLoad)) {
-      if (models.length === 0) {
-        continue;
+  withOnly(relations: string | string[] | Record<string, any>): this {
+    this.eagerLoad = {};
+
+    return this.with(relations);
+  }
+
+  /**
+   * Prevent the given relations from being eager loaded
+   *
+   * A constraint on the removed name is dropped with it; anything else about
+   * the query - nested paths under a different top level included - is left
+   * alone.
+   * Laravel: Eloquent\Builder::without()
+   */
+  without(relations: string | string[]): this {
+    for (const relation of typeof relations === 'string' ? [relations] : relations) {
+      delete this.eagerLoad[relation];
+    }
+
+    return this;
+  }
+
+  /**
+   * Flush every eager load from the query
+   * Laravel: Eloquent\Builder::withoutEagerLoads()
+   */
+  withoutEagerLoads(): this {
+    return this.setEagerLoads({});
+  }
+
+  /**
+   * Get the relationships being eagerly loaded
+   * Laravel: Eloquent\Builder::getEagerLoads()
+   */
+  getEagerLoads(): Record<string, (query: any) => void> {
+    return { ...this.eagerLoad };
+  }
+
+  /**
+   * Set the relationships being eagerly loaded
+   * Laravel: Eloquent\Builder::setEagerLoads()
+   */
+  setEagerLoads(eagerLoad: Record<string, (query: any) => void>): this {
+    this.eagerLoad = { ...eagerLoad };
+
+    return this;
+  }
+
+  /**
+   * Specify attributes that should be added to any models this builder creates
+   *
+   * The pairs land on the hydrated models before anything reads them; by
+   * default they also constrain the query, which is what lets a builder hand
+   * out rows and defaults from one call.
+   * Laravel: Eloquent\Builder::withAttributes()
+   */
+  withAttributes(attributes: Record<string, any> | string, value?: any, asConditions: boolean = true): this {
+    const pairs = typeof attributes === 'string' ? { [attributes]: value } : attributes;
+
+    if (asConditions) {
+      for (const [column, columnValue] of Object.entries(pairs)) {
+        this.where(this.model.qualifyColumn(column), columnValue);
+      }
+    }
+
+    this.pendingAttributes = { ...this.pendingAttributes, ...pairs };
+
+    return this;
+  }
+
+  /**
+   * Apply query-time casts to the hydrated models
+   *
+   * The casts join the ones the model class declares for every row this query
+   * produces; other queries for the same table are untouched.
+   * Laravel: Eloquent\Builder::withCasts()
+   */
+  withCasts(casts: Record<string, CastDefinition>): this {
+    this.queryCasts = { ...this.queryCasts, ...casts };
+
+    return this;
+  }
+
+  /**
+   * Parse the with-style relation spellings into one flat eager-load map
+   *
+   * `['posts', 'posts.comments']`, `{ 'posts.comments': fn }` and
+   * `{ posts: ['comments' => fn] }` all arrive here and all leave as
+   * `name` => constraint pairs with every ancestor path present, so the
+   * loader has exactly one shape to handle.
+   * Laravel: Eloquent\Builder::parseWithRelations()
+   */
+  protected parseWithRelations(
+    relations: string | string[] | Record<string, any> | Array<string | Record<string, any>>,
+    prefix: string = ''
+  ): Record<string, (query: any) => void> {
+    const results: Record<string, (query: any) => void> = {};
+
+    const items = this.withEntries(relations);
+
+    for (const [key, value] of items) {
+      const { name, constraint } = this.parseNameAndSelect(key);
+
+      if (name === '') {
+        throw new Error('Eager loading expects a relation name.');
       }
 
-      // Parse nested relations (e.g., "posts.comments")
-      const segments = name.split('.');
+      const path = prefix ? `${prefix}.${name}` : name;
 
-      if (segments.length > 1) {
-        await this.eagerLoadNestedRelations(models, name, constraints);
-      } else {
-        await this.eagerLoadRelation(models, name, constraints);
+      this.addNestedWiths(path, results);
+      results[path] = this.combineConstraints([results[path], constraint]);
+
+      if (typeof value === 'function') {
+        results[path] = this.combineConstraints([results[path], value]);
+      } else if (value !== undefined && value !== null) {
+        if (typeof value !== 'object') {
+          throw new Error(
+            `Cannot eager load [${path}]: the constraint must be a callback or a nested list of relations.`
+          );
+        }
+
+        for (const [nested, constraints] of Object.entries(this.parseWithRelations(value, path))) {
+          results[nested] = results[nested] ? this.combineConstraints([results[nested], constraints]) : constraints;
+        }
+      }
+    }
+
+    return results;
+  }
+
+  /**
+   * Reduce the accepted input shapes to `[name, constraint]` pairs
+   */
+  protected withEntries(
+    relations: string | string[] | Record<string, any> | Array<string | Record<string, any>>
+  ): Array<[string, any]> {
+    if (typeof relations === 'string') {
+      return [[relations, undefined]];
+    }
+
+    if (Array.isArray(relations)) {
+      const entries: Array<[string, any]> = [];
+
+      for (const item of relations) {
+        if (typeof item === 'string') {
+          entries.push([item, undefined]);
+        } else {
+          entries.push(...Object.entries(item));
+        }
+      }
+
+      return entries;
+    }
+
+    return Object.entries(relations);
+  }
+
+  /**
+   * Split a `name:column,column` selection out of a relation name
+   *
+   * The selected columns constrain the relation's own query, qualified when the
+   * relation joins through a pivot table and a bare name would be ambiguous.
+   * Laravel: Eloquent\Builder::createSelectWithConstraint()
+   */
+  protected parseNameAndSelect(key: string): { name: string; constraint?: (query: any) => void } {
+    const colon = key.indexOf(':');
+
+    if (colon === -1) {
+      return { name: key.trim(), constraint: undefined };
+    }
+
+    const name = key.slice(0, colon).trim();
+    const columns = key
+      .slice(colon + 1)
+      .split(',')
+      .map((column) => column.trim())
+      .filter((column) => column !== '');
+
+    return {
+      name,
+      constraint: (query: any) => {
+        const throughPivot = query instanceof BelongsToMany;
+        const selected = columns.map((column) =>
+          column === '*' || column.includes('.')
+            ? column
+            : throughPivot
+              ? (query as BelongsToMany<any, any>).getRelated().qualifyColumn(column)
+              : column
+        );
+
+        query.getQuery().select(...selected);
+      },
+    };
+  }
+
+  /**
+   * Make every ancestor of a dotted path an eager-load entry of its own
+   *
+   * Loading `posts.comments` means loading `posts` first; registering the
+   * ancestor with an empty constraint is what puts it in the loader's way.
+   * Laravel: Eloquent\Builder::addNestedWiths()
+   */
+  protected addNestedWiths(name: string, results: Record<string, (query: any) => void>): void {
+    const progress: string[] = [];
+
+    for (const segment of name.split('.')) {
+      progress.push(segment);
+
+      const path = progress.join('.');
+
+      if (!(path in results)) {
+        results[path] = () => {};
       }
     }
   }
 
   /**
-   * Eagerly load the relationship on a set of models
+   * Fold several constraints into the one closure the loader calls
+   * Laravel: Eloquent\Builder::combineConstraints()
    */
-  protected async eagerLoadRelation(models: T[], name: string, constraints: (query: any) => void): Promise<void> {
+  protected combineConstraints(constraints: Array<((query: any) => void) | undefined>): (query: any) => void {
+    const calls = constraints.filter(
+      (constraint): constraint is (query: any) => void => typeof constraint === 'function'
+    );
+
+    return (query: any) => {
+      for (const constraint of calls) {
+        constraint(query);
+      }
+    };
+  }
+
+  /**
+   * Eagerly load the relationships onto a set of models
+   *
+   * One pass per top-level relation: a dotted path never runs its parent
+   * twice, because the nested segments travel with the parent's own query as
+   * eager loads of their own. That is the whole anti-N+1 contract in one place.
+   * Laravel: Eloquent\Builder::eagerLoadRelations()
+   */
+  async eagerLoadRelations(models: Ensemble[]): Promise<void> {
+    if (models.length === 0) {
+      return;
+    }
+
+    const loaded = new Set<string>();
+
+    for (const name of Object.keys(this.eagerLoad)) {
+      const top = name.split('.')[0];
+
+      if (loaded.has(top)) {
+        continue;
+      }
+
+      loaded.add(top);
+
+      await this.eagerLoadRelation(models, top, this.eagerLoad[top] ?? (() => {}));
+    }
+  }
+
+  /**
+   * Eagerly load one relationship, and everything nested under it, onto models
+   * Laravel: Eloquent\Builder::eagerLoadRelation()
+   */
+  protected async eagerLoadRelation(
+    models: Ensemble[],
+    name: string,
+    constraints: (query: any) => void
+  ): Promise<void> {
     // Get the relation instance from the first model
     const relation = this.getRelation(models[0], name);
 
     // Trashed-aware eager loads lift the soft-delete exclusion on the
-    // relation query before its constraints are added
+    // relation query before its constraints are added - and hand the request
+    // to the relation's own eager loads, which is how the flag survives every
+    // level of a nested path.
     if (this.eagerLoadTrashed) {
       relation.getQuery().withTrashed();
+      relation.getQuery().withTrashedRelations();
+    }
+
+    // Nested paths ride along on the relation's query: the related models are
+    // hydrated by this query, and their sub-relations by the same machinery
+    // one level down, without this pass ever revisiting them.
+    const nested = this.relationsNestedUnder(name);
+
+    if (Object.keys(nested).length > 0) {
+      relation.getQuery().with(nested);
     }
 
     // Set the eager constraints
@@ -463,47 +973,21 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
   }
 
   /**
-   * Eagerly load nested relationships
+   * The eager loads registered deeper under one top-level relation, with the
+   * relation's own segment removed from each name
+   * Laravel: Eloquent\Builder::relationsNestedUnder()
    */
-  protected async eagerLoadNestedRelations(
-    models: T[],
-    name: string,
-    constraints: (query: any) => void
-  ): Promise<void> {
-    const segments = name.split('.');
-    const firstSegment = segments[0];
-    const remainingSegments = segments.slice(1).join('.');
+  protected relationsNestedUnder(relation: string): Record<string, (query: any) => void> {
+    const nested: Record<string, (query: any) => void> = {};
+    const prefix = `${relation}.`;
 
-    // Load the first level relationship
-    await this.eagerLoadRelation(models, firstSegment, () => {});
-
-    // Get all the loaded models from the first relationship
-    const relatedModels: Ensemble[] = [];
-    for (const model of models) {
-      const related = model.getRelation(firstSegment);
-      if (related) {
-        if (Array.isArray(related)) {
-          relatedModels.push(...related);
-        } else if (related instanceof EnsembleCollection) {
-          relatedModels.push(...related);
-        } else {
-          relatedModels.push(related);
-        }
+    for (const [name, constraints] of Object.entries(this.eagerLoad)) {
+      if (name.startsWith(prefix)) {
+        nested[name.slice(prefix.length)] = constraints;
       }
     }
 
-    // Recursively load the nested relationships
-    if (relatedModels.length > 0 && relatedModels[0]) {
-      const nestedBuilder = relatedModels[0].newQuery();
-
-      // The trashed-relations request propagates down every level
-      if (this.eagerLoadTrashed) {
-        nestedBuilder.withTrashedRelations();
-      }
-
-      nestedBuilder.eagerLoad[remainingSegments] = constraints;
-      await nestedBuilder.eagerLoadRelations(relatedModels as any[]);
-    }
+    return nested;
   }
 
   /**
@@ -1230,27 +1714,281 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
 
   /**
    * Chunk the results of the query
+   *
+   * Offset paging, so the query needs a stable order to page against: when the
+   * caller did not give one, the primary key decides it, the way Eloquent
+   * enforces it before chunking. Returns false when a callback stopped the walk.
+   * Laravel: BuildsQueries::chunk()
    */
-  async chunk(count: number, callback: (models: T[]) => Promise<boolean | void>): Promise<void> {
+  async chunk(
+    count: number,
+    callback: (models: T[], page: number) => Promise<boolean | void> | boolean | void
+  ): Promise<boolean> {
+    this.enforceOrderBy();
+
     let page = 1;
 
     while (true) {
-      const results = await this.clone()
-        .offset((page - 1) * count)
-        .limit(count)
-        .get();
+      const results = await this.clone().forPage(page, count).get();
 
       if (results.length === 0) {
-        break;
+        return true;
       }
 
-      const shouldContinue = await callback(results);
-      if (shouldContinue === false) {
-        break;
+      if ((await callback(results, page)) === false) {
+        return false;
+      }
+
+      if (results.length < count) {
+        return true;
       }
 
       page++;
     }
+  }
+
+  /**
+   * Chunk the results by comparing primary keys
+   *
+   * Each page asks for the rows past the last id seen rather than skipping a
+   * row count, so rows written concurrently cannot shift the window: a chunk
+   * walk sees every row once and only once, which offset paging cannot promise
+   * while the table moves underneath it.
+   * Laravel: BuildsQueries::chunkById()
+   */
+  async chunkById(
+    count: number,
+    callback: (models: T[], page: number) => Promise<boolean | void> | boolean | void,
+    column?: string,
+    alias?: string
+  ): Promise<boolean> {
+    const key = column ?? this.model.getKeyName();
+    const name = alias ?? key;
+
+    let lastId: any = null;
+    let page = 1;
+
+    while (true) {
+      const results = await this.clone().forPageAfterId(count, lastId, key).get();
+
+      if (results.length === 0) {
+        return true;
+      }
+
+      if ((await callback(results, page)) === false) {
+        return false;
+      }
+
+      lastId = results[results.length - 1].getAttribute(name);
+
+      if (lastId === null || lastId === undefined) {
+        throw new Error(
+          `The chunkById operation was aborted because the [${name}] column is not present in the query result.`
+        );
+      }
+
+      if (results.length < count) {
+        return true;
+      }
+
+      page++;
+    }
+  }
+
+  /**
+   * Run a callback over each model, pulling them in chunks
+   *
+   * The walk is chunked rather than fetched whole, and a callback that returns
+   * false stops it - the same contract `chunk` documents.
+   * Laravel: BuildsQueries::each()
+   */
+  async each(
+    callback: (model: T, index: number) => Promise<boolean | void> | boolean | void,
+    count: number = 1000
+  ): Promise<boolean> {
+    return this.chunk(count, async (models) => {
+      for (const [index, model] of models.entries()) {
+        if ((await callback(model, index)) === false) {
+          return false;
+        }
+      }
+    });
+  }
+
+  /**
+   * Stream the results one row at a time from a single statement
+   *
+   * The whole result set is never turned into models at once: each row is
+   * hydrated the moment the consumer asks for it. Eager loads are deliberately
+   * not run here - a cursor walks one pass of the base query, the same rule
+   * Eloquent applies.
+   * Laravel: Eloquent\Builder::cursor()
+   */
+  cursor(): LazyCollection<T> {
+    const self = this;
+
+    return LazyCollection.fromAsync(async function* (): AsyncGenerator<T> {
+      const query = self.clone();
+      query.applyScopes();
+
+      const rows = await self.plainRows(query);
+
+      for (const row of rows) {
+        yield query.newModelInstance(row, true);
+      }
+    });
+  }
+
+  /**
+   * Lazily walk the results in pages of the given size
+   *
+   * No page is fetched before the consumer drains the one in hand, so taking
+   * a few models off the front costs one select, not the whole table. Each
+   * page runs through the regular `get()`, so eager loads and aggregates
+   * apply while the memory of the run stays bounded.
+   * Laravel: BuildsQueries::lazy()
+   */
+  lazy(size: number = 1000): LazyCollection<T> {
+    this.requireChunkSize(size);
+    this.enforceOrderBy();
+
+    const self = this;
+
+    return LazyCollection.fromAsync(async function* (): AsyncGenerator<T> {
+      let page = 1;
+
+      while (true) {
+        const results = await self.clone().forPage(page++, size).get();
+
+        for (const model of results) {
+          yield model;
+        }
+
+        if (results.length < size) {
+          return;
+        }
+      }
+    });
+  }
+
+  /**
+   * Lazily walk the results by keyset chunks
+   *
+   * Like `lazy`, but the window moves by the last key seen, so it stays correct
+   * while rows are written concurrently.
+   * Laravel: BuildsQueries::lazyById()
+   */
+  lazyById(size: number = 1000, column?: string, alias?: string): LazyCollection<T> {
+    this.requireChunkSize(size);
+
+    const key = column ?? this.model.getKeyName();
+    const name = alias ?? key;
+    const self = this;
+
+    return LazyCollection.fromAsync(async function* (): AsyncGenerator<T> {
+      let lastId: any = null;
+
+      while (true) {
+        const results = await self.clone().forPageAfterId(size, lastId, key).get();
+
+        for (const model of results) {
+          yield model;
+        }
+
+        if (results.length < size) {
+          return;
+        }
+
+        lastId = results[results.length - 1].getAttribute(name);
+
+        if (lastId === null || lastId === undefined) {
+          throw new Error(
+            `The lazyById operation was aborted because the [${name}] column is not present in the query result.`
+          );
+        }
+      }
+    });
+  }
+
+  /**
+   * The chunk size a lazy walk needs at minimum
+   */
+  protected requireChunkSize(size: number): void {
+    if (size < 1) {
+      throw new Error('The chunk size should be at least 1');
+    }
+  }
+
+  /**
+   * Give the query a deterministic order when it has none
+   *
+   * Paging without one lets the database return rows in any order, so the
+   * primary key takes over - the same fallback Eloquent installs before
+   * chunking or lazily walking a query.
+   */
+  protected enforceOrderBy(): void {
+    if (this._orders.length === 0) {
+      this.orderBy(`${this.model.getTable()}.${this.model.getKeyName()}`, 'asc');
+    }
+  }
+
+  /**
+   * Get an array with the primary keys of every matching row
+   *
+   * Keys come straight off the base query: the rows are never hydrated, so a
+   * key list of a million models still costs one statement and no objects.
+   * Laravel: Eloquent\Builder::modelKeys()
+   */
+  async modelKeys(): Promise<any[]> {
+    return (await this.pluck(`${this.model.getTable()}.${this.model.getKeyName()}`)) as any[];
+  }
+
+  /**
+   * Get all of the models from the database
+   * Laravel: Model::all()
+   */
+  async all(columns: string[] = ['*']): Promise<T[]> {
+    return this.clone().get(columns);
+  }
+
+  /**
+   * Get the model instance being queried
+   * Laravel: Eloquent\Builder::getModel()
+   */
+  getModel(): T {
+    return this.model;
+  }
+
+  /**
+   * Get the underlying plain query builder, scopes not yet applied
+   *
+   * The Ensemble builder extends the query builder, so the base view is a
+   * copy that executes the identical statement and hands back rows.
+   * Laravel: Eloquent\Builder::getQuery()
+   */
+  getQuery(): QueryBuilder<any> {
+    return this.toRaw();
+  }
+
+  /**
+   * Get the underlying query builder with the model's global scopes applied
+   *
+   * Running it answers with plain rows: no hydration, no eager loads, no
+   * aggregates - the statement as the database sees it.
+   * Laravel: Eloquent\Builder::toBase()
+   */
+  toBase(): QueryBuilder<any> {
+    return this.applyScopes().toRaw();
+  }
+
+  /**
+   * Copy the builder's state into a plain query builder
+   */
+  protected toRaw(): QueryBuilder<any> {
+    const raw = new QueryBuilder<any>(this.adapter, this.grammar);
+    this.copyStateInto(raw);
+
+    return raw;
   }
 
   /**
@@ -1265,6 +2003,8 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
     cloned.scopesApplied = this.scopesApplied;
     cloned.trashedState = this.trashedState;
     cloned.eagerLoadTrashed = this.eagerLoadTrashed;
+    cloned.pendingAttributes = { ...this.pendingAttributes };
+    cloned.queryCasts = { ...this.queryCasts };
     return cloned;
   }
 }

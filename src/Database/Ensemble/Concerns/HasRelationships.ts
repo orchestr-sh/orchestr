@@ -4,7 +4,6 @@
  * Provides relationship functionality to Ensemble models
  */
 
-import { createAggregateLoads, type AggregateRelations } from '@/Database/Ensemble/Aggregates';
 import { Ensemble } from '@/Database/Ensemble/Ensemble';
 import { EnsembleBuilder } from '@/Database/Ensemble/EnsembleBuilder';
 import { BelongsTo } from '@/Database/Ensemble/Relations/BelongsTo';
@@ -449,106 +448,11 @@ export abstract class HasRelationshipsMixin {
   }
 
   /**
-   * Load a relationship if it hasn't been loaded yet
-   *
-   * This is the lazy load a model asked to prevent can refuse: the relation
-   * was not in the query that produced the model, so it would need one of its
-   * own.
-   */
-  public async load(relations: string | string[]): Promise<this> {
-    const relationArray = Array.isArray(relations) ? relations : [relations];
-
-    for (const relation of relationArray) {
-      if (!this.relationLoaded(relation)) {
-        this.checkForLazyLoadingViolation(relation);
-
-        const results = await this.getRelationshipFromMethod(relation).getResults();
-        this.setRelation(relation, results);
-      }
-    }
-
-    return this as any;
-  }
-
-  /**
    * Hook for models that guard against lazy loading; the mixin itself lets
    * the read through.
    * Laravel: Model::preventLazyLoading()
    */
   protected checkForLazyLoadingViolation(_relation: string): void {}
-
-  // -------------------------------------------------------------------------
-  // Relationship aggregates
-  // -------------------------------------------------------------------------
-
-  /**
-   * Eager load aggregate values of a relationship onto this model
-   *
-   * The query that writes the values is the same one `withCount` and friends
-   * run after a select, so `loadCount` on a model and `withCount` on a query
-   * agree on names, scopes and empty values.
-   */
-  protected async loadAggregate(type: string, relations: AggregateRelations, column: string = '*'): Promise<this> {
-    await this.newQuery().loadAggregates([this as any], createAggregateLoads(type, relations, column));
-
-    return this as any;
-  }
-
-  /**
-   * Load the number of related rows onto this model
-   */
-  public async loadCount(relations: AggregateRelations): Promise<this> {
-    return this.loadAggregate('count', relations);
-  }
-
-  /**
-   * Load the sum of a related column onto this model
-   */
-  public async loadSum(relations: AggregateRelations, column: string): Promise<this> {
-    return this.loadAggregate('sum', relations, column);
-  }
-
-  /**
-   * Load the average of a related column onto this model
-   */
-  public async loadAvg(relations: AggregateRelations, column: string): Promise<this> {
-    return this.loadAggregate('avg', relations, column);
-  }
-
-  /**
-   * Load the smallest value of a related column onto this model
-   */
-  public async loadMin(relations: AggregateRelations, column: string): Promise<this> {
-    return this.loadAggregate('min', relations, column);
-  }
-
-  /**
-   * Load the largest value of a related column onto this model
-   */
-  public async loadMax(relations: AggregateRelations, column: string): Promise<this> {
-    return this.loadAggregate('max', relations, column);
-  }
-
-  /**
-   * Load whether this model has related rows onto it
-   */
-  public async loadExists(relations: AggregateRelations): Promise<this> {
-    return this.loadAggregate('exists', relations);
-  }
-
-  /**
-   * Eager load relations on the model
-   */
-  public async loadMissing(relations: string | string[]): Promise<this> {
-    const relationArray = Array.isArray(relations) ? relations : [relations];
-    const missing = relationArray.filter((relation) => !this.relationLoaded(relation));
-
-    if (missing.length > 0) {
-      await this.load(missing);
-    }
-
-    return this as any;
-  }
 
   /**
    * Create a new model query instance for the model
