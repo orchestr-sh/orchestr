@@ -78,6 +78,15 @@ const AGGREGATE_FUNCTIONS = new Set(['count', 'min', 'max', 'avg', 'sum']);
  */
 const IDENTIFIER = /^[\p{L}_][\p{L}\p{N}_$]*$/u;
 
+/**
+ * One column an `upsert` refreshes when the row is already there. The second
+ * element is the value bound for the column; `undefined` means the column
+ * takes the value the insert carried for it - the statement's own new row -
+ * rather than a separately bound one.
+ * Laravel: the mixed list/map `$update` array Eloquent hands the grammar.
+ */
+export type UpsertEntry = [column: string, value?: any];
+
 export abstract class QueryGrammar {
   /**
    * The glyph that quotes identifiers in this dialect: `"` for SQLite and
@@ -432,7 +441,25 @@ export abstract class QueryGrammar {
    * Laravel: Grammar::compileIncrement()
    */
   compileIncrement(query: QueryState, column: string, extra: Record<string, any> = {}, decrement = false): string {
-    const sets = [`${this.wrap(column)} = ${this.wrap(column)} ${decrement ? '-' : '+'} ?`];
+    return this.compileIncrementEach(query, [column], extra, decrement);
+  }
+
+  /**
+   * Compile a multi-column increment or decrement.
+   *
+   * Every column moves against its own stored value in the one statement, so
+   * the amounts are a single atomic write rather than a sequence of reads and
+   * updates that could interleave with each other.
+   * Laravel: Grammar::compileIncrement() driven by Query\Builder::incrementEach()
+   */
+  compileIncrementEach(
+    query: QueryState,
+    columns: string[],
+    extra: Record<string, any> = {},
+    decrement = false
+  ): string {
+    const operator = decrement ? '-' : '+';
+    const sets = columns.map((column) => `${this.wrap(column)} = ${this.wrap(column)} ${operator} ?`);
 
     for (const key of Object.keys(extra)) {
       sets.push(`${this.wrap(key)} = ?`);
@@ -445,6 +472,89 @@ export abstract class QueryGrammar {
     }
 
     return sql;
+  }
+
+  /**
+   * Compile an insert that skips rows colliding with a unique index instead of
+   * reporting them. The base refuses: like every other dialect-specific write,
+   * a grammar has to say how its "or ignore" reads.
+   * Laravel: Grammar::compileInsertOrIgnore()
+   */
+  compileInsertOrIgnore(query: QueryState, records: Record<string, any>[]): string {
+    throw new Error('This database engine does not support inserting while ignoring errors.');
+  }
+
+  /**
+   * Compile an insert that skips colliding rows and hands the written rows
+   * back through `RETURNING` - an empty result is how the caller learns the row
+   * was refused by the index.
+   * Laravel: Grammar::compileInsertOrIgnoreReturning()
+   */
+  compileInsertOrIgnoreReturning(
+    query: QueryState,
+    records: Record<string, any>[],
+    returning: string[],
+    uniqueBy?: string[]
+  ): string {
+    throw new Error('This database engine does not support insert or ignore with returning.');
+  }
+
+  /**
+   * Compile an insert-or-update keyed on a unique index.
+   * Laravel: Grammar::compileUpsert()
+   */
+  compileUpsert(query: QueryState, records: Record<string, any>[], uniqueBy: string[], update: UpsertEntry[]): string {
+    throw new Error('This database engine does not support upsert statements.');
+  }
+
+  /**
+   * The `ON CONFLICT ... DO UPDATE SET` shape shared by the dialects that spell
+   * upserts that way. A conflictless insert names the columns it refreshes; the
+   * ones given no value read them from `excluded`, the pseudo-row holding the
+   * values the insert tried to write.
+   * Laravel: SQLiteGrammar/PostgresGrammar::compileUpsert()
+   */
+  protected compileConflictUpsert(
+    query: QueryState,
+    records: Record<string, any>[],
+    uniqueBy: string[],
+    update: UpsertEntry[]
+  ): string {
+    const insert = this.compileInsert(query, records);
+    const columns = this.columnize(uniqueBy);
+
+    // Nothing to refresh on conflict: the statement degrades to skipping the
+    // row, which is exactly what an empty update list promises.
+    if (update.length === 0) {
+      return `${insert} ON CONFLICT (${columns}) DO NOTHING`;
+    }
+
+    const sets = update.map(([column, value]) =>
+      value === undefined
+        ? `${this.wrap(column)} = ${this.wrapValue('excluded')}.${this.wrap(column)}`
+        : `${this.wrap(column)} = ?`
+    );
+
+    return `${insert} ON CONFLICT (${columns}) DO UPDATE SET ${sets.join(', ')}`;
+  }
+
+  /**
+   * The `ON CONFLICT [columns] DO NOTHING RETURNING` shape shared by the
+   * `ON CONFLICT` dialects.
+   * Laravel: SQLiteGrammar/PostgresGrammar::compileInsertOrIgnoreReturning()
+   */
+  protected compileConflictInsertOrIgnoreReturning(
+    query: QueryState,
+    records: Record<string, any>[],
+    returning: string[],
+    uniqueBy?: string[]
+  ): string {
+    const conflict =
+      uniqueBy && uniqueBy.length > 0
+        ? `ON CONFLICT (${this.columnize(uniqueBy)}) DO NOTHING`
+        : 'ON CONFLICT DO NOTHING';
+
+    return `${this.compileInsert(query, records)} ${conflict} RETURNING ${this.columnize(returning)}`;
   }
 
   // -------------------------------------------------------------------------

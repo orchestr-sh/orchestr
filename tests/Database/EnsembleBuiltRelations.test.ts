@@ -100,10 +100,10 @@ async function exerciseRelations(pkg: any): Promise<void> {
   await adapter.connect();
 
   for (const statement of [
-    'CREATE TABLE countries (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)',
-    'CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, country_id INTEGER)',
-    'CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT)',
-    'CREATE TABLE images (id INTEGER PRIMARY KEY AUTOINCREMENT, imageable_id INTEGER, imageable_type TEXT, size INTEGER)',
+    'CREATE TABLE countries (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, created_at TEXT, updated_at TEXT)',
+    'CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, country_id INTEGER, created_at TEXT, updated_at TEXT)',
+    'CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT, created_at TEXT, updated_at TEXT)',
+    'CREATE TABLE images (id INTEGER PRIMARY KEY AUTOINCREMENT, imageable_id INTEGER, imageable_type TEXT, size INTEGER, created_at TEXT, updated_at TEXT)',
   ]) {
     await adapter.query(statement);
   }

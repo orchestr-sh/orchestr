@@ -15,7 +15,7 @@ import { QueryGrammar } from './QueryGrammar';
 import { SqliteGrammar } from './SqliteGrammar';
 
 export { QueryGrammar, isListOperator } from './QueryGrammar';
-export type { QueryState } from './QueryGrammar';
+export type { QueryState, UpsertEntry } from './QueryGrammar';
 export { SqliteGrammar } from './SqliteGrammar';
 export { PostgresGrammar } from './PostgresGrammar';
 export { MySqlGrammar, quoteMySqlLiteral } from './MySqlGrammar';
