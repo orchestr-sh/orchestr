@@ -5,6 +5,7 @@ import type { ViewFactory } from '@/View/ViewFactory';
 import { Ensemble } from '@/Database/Ensemble/Ensemble';
 import { Application } from '@/Foundation/Application';
 import { NotFoundHttpException, resolveExceptionHandler } from '@/Foundation/Exceptions';
+import { Uri } from '@/Support/Uri';
 import { View } from '@/View/View';
 import type { Middleware, MiddlewareArgument } from './Pipeline';
 import { Pipeline } from './Pipeline';
@@ -44,6 +45,8 @@ export type ResourceController = (new (...args: any[]) => any) | string;
  */
 interface RequestContext {
   route: Route | null;
+  /** the request being dispatched, so URL generation can derive its root */
+  request: Request;
 }
 
 /**
@@ -101,8 +104,27 @@ export class Router {
     // config('app.key') first, APP_KEY from the environment as the fallback
     this.urlGenerator = new UrlGenerator(
       () => this.namedRoutes,
-      () => this.resolveSigningKey()
+      () => this.resolveSigningKey(),
+      {
+        getRequest: () => this.currentRequest(),
+        getAllRoutes: () => this.routes,
+      }
     );
+
+    // Uri::route()/URL facade share the router's generator
+    Uri.setUrlGeneratorResolver(() => this.urlGenerator);
+
+    if (!app.bound('url')) {
+      app.instance('url', this.urlGenerator);
+    }
+  }
+
+  /**
+   * The request being dispatched in the current async context, if any
+   * Laravel: the 'request' binding UrlGenerator resolves from the container
+   */
+  currentRequest(): Request | null {
+    return Router.dispatchContext.getStore()?.request ?? null;
   }
 
   /**
@@ -811,7 +833,7 @@ export class Router {
    * Dispatch the request to a route
    */
   async dispatch(req: Request, res: Response): Promise<void> {
-    const context: RequestContext = { route: null };
+    const context: RequestContext = { route: null, request: req };
 
     return Router.dispatchContext.run(context, async () => {
       try {

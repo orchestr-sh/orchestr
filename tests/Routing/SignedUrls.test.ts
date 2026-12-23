@@ -141,6 +141,66 @@ describe('UrlGenerator signed routes', () => {
     expect(gen.hasValidSignature(requestFor('/inbox/1?expires=abc&signature=whatever'))).toBe(false);
   });
 
+  it('rejects a tampered expiry on an otherwise valid link (AC)', () => {
+    const { gen } = generator();
+
+    const url = gen.signedRoute('inbox', { user: 1 }, nowSeconds() + 60);
+    const extended = url.replace(/expires=(\d+)/, (_all, seconds) => `expires=${Number(seconds) + 3600}`);
+
+    expect(extended).not.toBe(url);
+    expect(gen.hasValidSignature(requestFor(url))).toBe(true);
+    expect(gen.hasValidSignature(requestFor(extended))).toBe(false);
+  });
+
+  it('rejects array-expires smuggling (?expires[]= …) and non-scalar expires', () => {
+    const { gen } = generator();
+
+    const url = gen.signedRoute('inbox', { user: 1 }, nowSeconds() + 60);
+    const smuggled = url.replace('expires=', 'expires[]=');
+
+    expect(gen.hasValidSignature(requestFor(smuggled))).toBe(false);
+
+    // Even a correctly signed link cannot carry an array expires: the pair
+    // the signature covers is the scalar `expires=` text
+    const swapped = url.replace(/expires=\d+/, 'expires[]=99999999999');
+
+    expect(gen.hasValidSignature(requestFor(swapped))).toBe(false);
+  });
+
+  it('refuses reserved signature/expires route parameters', () => {
+    const { gen } = generator();
+
+    expect(() => gen.signedRoute('unsubscribe', { id: 1, signature: 'x' })).toThrow(/reserved parameter/);
+    expect(() => gen.signedRoute('unsubscribe', { id: 1, expires: 123 })).toThrow(/reserved parameter/);
+  });
+
+  it('ignores configured query parameters when verifying', () => {
+    const { gen } = generator();
+
+    const url = gen.signedRoute('inbox', { user: 1 });
+    const withUtm = `${url}&utm=1`;
+
+    expect(gen.hasValidSignature(requestFor(withUtm))).toBe(false);
+    expect(gen.hasValidSignature(requestFor(withUtm), ['utm'])).toBe(true);
+    expect(gen.hasValidSignature(requestFor(withUtm), (key: string) => key === 'utm')).toBe(true);
+    expect(gen.hasValidSignature(requestFor(withUtm), ['other'])).toBe(false);
+  });
+
+  it('signs absolute and relative variants (absolute flag)', () => {
+    const { gen } = generator();
+
+    gen.forceRootUrl('https://app.test');
+
+    const absolute = gen.signedRoute('inbox', { user: 1 });
+    const relative = gen.signedRoute('inbox', { user: 1 }, null, false);
+
+    expect(absolute.startsWith('https://app.test/inbox/1?')).toBe(true);
+    expect(relative.startsWith('/inbox/1?')).toBe(true);
+
+    expect(gen.hasValidSignature(requestFor(absolute, { host: 'app.test' }))).toBe(true);
+    expect(gen.hasValidSignature(requestFor(relative, { host: 'app.test' }))).toBe(true);
+  });
+
   it('fails fast when the application key is missing', () => {
     const { gen } = generator(null);
 
