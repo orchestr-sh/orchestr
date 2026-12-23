@@ -190,7 +190,9 @@ export {
 
 // Support Collections
 export { Collection, collect } from './Support/Collection';
-export type { CollectionKey } from './Support/Collection';
+export type { CollectionKey, KeyOrCallback } from './Support/Collection';
+export { LazyCollection, ItemNotFoundException, MultipleItemsFoundException } from './Support/LazyCollection';
+export type { LazyEntry, LazySource } from './Support/LazyCollection';
 
 // Support Utilities
 export { Str } from './Support/Str';
