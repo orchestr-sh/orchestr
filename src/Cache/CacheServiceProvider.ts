@@ -12,7 +12,9 @@ import type { CacheEventDispatcher } from './Contracts/EventDispatcher';
 import { CacheManager } from './CacheManager';
 import { ArrayStore } from './Stores/ArrayStore';
 import { DatabaseStore } from './Stores/DatabaseStore';
+import { DynamoDBStore } from './Stores/DynamoDBStore';
 import { FileStore } from './Stores/FileStore';
+import { MemcachedStore } from './Stores/MemcachedStore';
 import { NullStore } from './Stores/NullStore';
 import { RedisStore } from './Stores/RedisStore';
 
@@ -50,6 +52,19 @@ export class CacheServiceProvider extends ServiceProvider {
       });
 
       manager.registerDriver('null', () => new NullStore());
+
+      // Memcached stores take the optional memjs package lazily; tests and
+      // alternative libraries can inject a client through the store config
+      // (Laravel: cache.stores.memcached + config('memcached.servers')).
+      manager.registerDriver('memcached', (storeConfig) => new MemcachedStore({ ...storeConfig }, config.prefix));
+
+      // DynamoDB stores ride the optional AWS SDK v3 DynamoDB client; an
+      // injected `client` (or clientFactory) in the store config wins, so
+      // the SDK is never imported unless a live connection is needed.
+      manager.registerDriver(
+        'dynamodb',
+        (storeConfig) => new DynamoDBStore({ ...storeConfig }, undefined, config.prefix)
+      );
 
       // Give repositories the event dispatcher so they can broadcast
       // cache events. The events service may not be registered yet.
@@ -118,6 +133,21 @@ export class CacheServiceProvider extends ServiceProvider {
           port: Number(process.env.REDIS_PORT || 6379),
           password: process.env.REDIS_PASSWORD || undefined,
           db: Number(process.env.REDIS_DB || 0),
+        },
+        memcached: {
+          driver: 'memcached',
+          servers: (process.env.MEMCACHED_SERVERS || '127.0.0.1:11211').split(','),
+          persistentId: process.env.MEMCACHED_PERSISTENT_ID || '',
+          username: process.env.MEMCACHED_USERNAME || undefined,
+          password: process.env.MEMCACHED_PASSWORD || undefined,
+        },
+        dynamodb: {
+          driver: 'dynamodb',
+          key: process.env.AWS_ACCESS_KEY_ID || undefined,
+          secret: process.env.AWS_SECRET_ACCESS_KEY || undefined,
+          region: process.env.AWS_DEFAULT_REGION || 'us-east-1',
+          table: process.env.DYNAMODB_CACHE_TABLE || 'cache',
+          endpoint: process.env.DYNAMODB_ENDPOINT || undefined,
         },
         null: {
           driver: 'null',
