@@ -5026,6 +5026,24 @@ app.register(new CacheServiceProvider(app));
         password: undefined,
         db: 0,
       },
+      memcached: {
+        driver: 'memcached',
+        servers: ['127.0.0.1:11211'], // one or many 'host:port' locations
+        persistentId: '', // share one client across stores with the same id
+        username: undefined, // optional SASL credentials
+        password: undefined,
+      },
+      dynamodb: {
+        driver: 'dynamodb',
+        table: 'cache',
+        region: 'us-east-1',
+        key: undefined, // optional static AWS credentials
+        secret: undefined,
+        endpoint: undefined, // DynamoDB Local / LocalStack
+        keyAttribute: 'key',
+        valueAttribute: 'value',
+        expirationAttribute: 'expires_at',
+      },
       null: {
         driver: 'null',
       },
@@ -5263,6 +5281,82 @@ await Cache.touch('key', 3600);
 Cache.setPrefix('app_');
 ```
 
+### Memcached Store
+
+The `memcached` driver is built in and backed by the optional `memjs` peer
+dependency (install it only when a memcached connection is used):
+
+```bash
+npm install memjs
+```
+
+Servers, SASL credentials and a persistent connection id come from the store
+config (mirroring Laravel's `cache.stores.memcached` plus the PECL
+persistent-id/authentication options):
+
+```typescript
+// config: cache.stores.memcached = {
+//   driver: 'memcached',
+//   servers: ['127.0.0.1:11211', 'cache2:11211'], // one or many
+//   persistentId: 'cache',                        // shared client per id
+//   username: process.env.MEMCACHED_USERNAME,     // optional SASL
+//   password: process.env.MEMCACHED_PASSWORD,
+// }
+await Cache.store('memcached').put('key', 'value', 3600);
+```
+
+TTLs are normalized the way the memcached protocol requires (positive values
+travel as absolute UNIX timestamps, `forever()` uses the protocol's 0),
+counters ride the server's native INCR/DECR, and keys memcached cannot store
+verbatim (whitespace, control bytes, over 250) are replaced by a SHA-256
+digest. `Cache.lock()` uses memcached's atomic ADD for acquisition and an
+owner-checked DELETE for release, matching Laravel's `MemcachedLock`.
+
+Client errors surface as `CacheConnectionException` (never as silent misses),
+and an absent `memjs` install produces one actionable install message. A
+different client library (or a fake for tests) can always be injected through
+the store's `client` / `clientFactory` options.
+
+### DynamoDB Store
+
+The `dynamodb` driver is built in and backed by the optional AWS SDK v3
+package (install it only when a DynamoDB connection is used):
+
+```bash
+npm install @aws-sdk/client-dynamodb
+```
+
+```typescript
+// config: cache.stores.dynamodb = {
+//   driver: 'dynamodb',
+//   table: process.env.DYNAMODB_CACHE_TABLE ?? 'cache',
+//   region: 'us-east-1',
+//   key: process.env.AWS_ACCESS_KEY_ID,     // optional static credentials
+//   secret: process.env.AWS_SECRET_ACCESS_KEY,
+//   endpoint: undefined,                    // DynamoDB Local / LocalStack
+//   keyAttribute: 'key',                    // attribute naming is configurable
+//   valueAttribute: 'value',
+//   expirationAttribute: 'expires_at',
+//   maxItemSizeBytes: 400 * 1024,           // item-size guard
+// }
+await Cache.store('dynamodb').put('key', 'value', 3600);
+```
+
+Items use Laravel's attribute layout with a numeric `expires_at` TTL that
+every read and condition check evaluates, numbers are stored as `N`
+attributes so `increment()`/`decrement()` run as optimistic conditional
+updates (seeded via conditional puts, retried inside a configurable window),
+`many()` batches respect the 100-key service limit, and `Cache.lock()` rides
+the store's conditional put plus owner-checked TTL refresh - the same
+atomicity Laravel's `DynamoDbLock` documents. Unlike Laravel, `flush()` is
+supported here (scan + batched deletes scoped to the store's key prefix, so
+shared tables keep other applications' entries).
+
+Clients stay injectable for tests through the store's `client` /
+`clientFactory` options; provider failures surface as
+`CacheConnectionException` and a missing SDK install produces one actionable
+install message.
+
 ### Stampede-Protected Remember
 
 `remember()`/`rememberForever()` can optionally compute behind a cache lock
@@ -5299,18 +5393,20 @@ Event.listen(KeyWritten, (event: KeyWritten) => {
 
 ### Custom Cache Drivers
 
-Create custom cache drivers for Memcached, etc.:
+Array, file, database, redis, memcached, dynamodb and null ship as built-in
+drivers. Anything else registers through `Cache.extend` (Laravel's
+`Cache::extend`) with the same `Store` contract:
 
 ```typescript
 import type { CacheStore } from '@orchestr-sh/orchestr';
 
-class MemcachedStore implements CacheStore {
+class AuditLogStore implements CacheStore {
   async get(key: string): Promise<any> {
-    // Get from Memcached
+    // Get from the custom backend
   }
 
   async put(key: string, value: any, seconds: number): Promise<boolean> {
-    // Put to Memcached
+    // Put to the custom backend
   }
 
   // Implement other methods...
@@ -5318,7 +5414,9 @@ class MemcachedStore implements CacheStore {
 
 // Register the driver
 const manager = app.make<CacheManager>('cache');
-manager.registerDriver('memcached', (config) => new MemcachedStore(config));
+manager.extend('audit-log', (config) => new AuditLogStore(config));
+
+await Cache.store('audit-log').put('key', 'value', 3600);
 ```
 
 ### Repository Methods

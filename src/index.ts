@@ -1010,11 +1010,52 @@ export { DatabaseStore as DatabaseCacheStore } from './Cache/Stores/DatabaseStor
 export { NullStore as NullCacheStore } from './Cache/Stores/NullStore';
 export { RedisStore } from './Cache/Stores/RedisStore';
 export type { RedisClient as CacheRedisClient, RedisStoreSource } from './Cache/Stores/RedisStore';
+export {
+  MemcachedStore,
+  createMemcachedClient,
+  resetMemcachedClientPool,
+  MEMCACHED_RES_SUCCESS,
+  MEMCACHED_RES_FAILURE,
+  MEMCACHED_RES_NOTSTORED,
+  MEMCACHED_RES_NOTFOUND,
+  MEMCACHED_MESSAGES,
+} from './Cache/Stores/MemcachedStore';
+export type {
+  MemcachedClient as CacheMemcachedClient,
+  MemcachedResult,
+  MemcachedStoreConfig,
+  MemcachedStoreSource,
+} from './Cache/Stores/MemcachedStore';
+export {
+  DynamoDBStore,
+  createDynamoDbClient,
+  isConditionalCheckFailure,
+  isValidationFailure,
+  DYNAMO_BATCH_SIZE,
+  DYNAMO_MAX_ITEM_SIZE_BYTES,
+  DYNAMO_MAX_KEY_BYTES,
+  DYNAMO_FOREVER_SECONDS,
+  DYNAMO_LOCK_DEFAULT_SECONDS,
+} from './Cache/Stores/DynamoDBStore';
+export type {
+  DynamoDBStoreConfig,
+  DynamoDBStoreSource,
+  DynamoDbClientLike,
+  DynamoDbItem,
+  DynamoDbAttributeValue,
+} from './Cache/Stores/DynamoDBStore';
+
+// Cache Exceptions
+export { CacheConnectionException } from './Cache/CacheConnectionException';
+export { MissingMemcachedDependencyException, MEMCACHED_PACKAGE } from './Cache/MissingMemcachedDependencyException';
+export { MissingDynamoDbDependencyException, DYNAMODB_PACKAGE } from './Cache/MissingDynamoDbDependencyException';
 
 // Cache Locks
 export { Lock as CacheLockBase } from './Cache/Locks/Lock';
 export { CacheLock } from './Cache/Locks/CacheLock';
 export { RedisLock } from './Cache/Locks/RedisLock';
+export { MemcachedLock } from './Cache/Locks/MemcachedLock';
+export { DynamoDbLock } from './Cache/Locks/DynamoDbLock';
 export { LockTimeoutException } from './Cache/Locks/LockTimeoutException';
 
 // Cache Tags

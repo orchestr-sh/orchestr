@@ -15,6 +15,8 @@
  *     file: { driver: 'file', path: 'storage/cache' },
  *     array: { driver: 'array' },
  *     database: { driver: 'database', table: 'cache' },
+ *     memcached: { driver: 'memcached', servers: ['127.0.0.1:11211'] },
+ *     dynamodb: { driver: 'dynamodb', table: 'cache', region: 'us-east-1' },
  *   },
  * });
  *

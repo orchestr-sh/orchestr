@@ -8,6 +8,9 @@
 export { CacheManager } from './CacheManager';
 export type { CacheConfig, StoreConfig, StoreFactory } from './CacheManager';
 export { CacheServiceProvider } from './CacheServiceProvider';
+export { CacheConnectionException } from './CacheConnectionException';
+export { MissingMemcachedDependencyException, MEMCACHED_PACKAGE } from './MissingMemcachedDependencyException';
+export { MissingDynamoDbDependencyException, DYNAMODB_PACKAGE } from './MissingDynamoDbDependencyException';
 export { Repository } from './Repository';
 
 // Rate limiting
@@ -33,11 +36,51 @@ export { DatabaseStore } from './Stores/DatabaseStore';
 export { NullStore } from './Stores/NullStore';
 export { RedisStore, REDIS_CACHE_LOCK_SCRIPT, REDIS_CACHE_RELEASE_SCRIPT } from './Stores/RedisStore';
 export type { RedisClient, RedisStoreSource } from './Stores/RedisStore';
+export {
+  MemcachedStore,
+  createMemcachedClient,
+  isValidMemcachedKey,
+  resetMemcachedClientPool,
+  wrapMemjsClient,
+  MEMCACHED_RES_SUCCESS,
+  MEMCACHED_RES_FAILURE,
+  MEMCACHED_RES_NOTSTORED,
+  MEMCACHED_RES_NOTFOUND,
+  MEMCACHED_MESSAGES,
+  MEMCACHED_MAX_KEY_BYTES,
+  MEMCACHED_ABSOLUTE_EXPIRATION_THRESHOLD,
+} from './Stores/MemcachedStore';
+export type {
+  MemcachedClient,
+  MemcachedResult,
+  MemcachedStoreConfig,
+  MemcachedStoreSource,
+} from './Stores/MemcachedStore';
+export {
+  DynamoDBStore,
+  createDynamoDbClient,
+  isConditionalCheckFailure,
+  isValidationFailure,
+  DYNAMO_BATCH_SIZE,
+  DYNAMO_MAX_ITEM_SIZE_BYTES,
+  DYNAMO_MAX_KEY_BYTES,
+  DYNAMO_FOREVER_SECONDS,
+  DYNAMO_LOCK_DEFAULT_SECONDS,
+} from './Stores/DynamoDBStore';
+export type {
+  DynamoDBStoreConfig,
+  DynamoDBStoreSource,
+  DynamoDbClientLike,
+  DynamoDbItem,
+  DynamoDbAttributeValue,
+} from './Stores/DynamoDBStore';
 
 // Locks
 export { Lock } from './Locks/Lock';
 export { CacheLock } from './Locks/CacheLock';
 export { RedisLock } from './Locks/RedisLock';
+export { MemcachedLock } from './Locks/MemcachedLock';
+export { DynamoDbLock } from './Locks/DynamoDbLock';
 export { LockTimeoutException } from './Locks/LockTimeoutException';
 
 // Tags

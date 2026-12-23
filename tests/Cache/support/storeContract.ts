@@ -17,6 +17,9 @@ export interface StoreContractFeatures {
 
   /** The store implements the LockProvider contract atomically */
   lockProvider?: boolean;
+
+  /** The store exposes ttl(key): remaining seconds, negative when missing */
+  ttl?: boolean;
 }
 
 export function runStoreContract(name: string, make: () => Store, features: StoreContractFeatures = {}): void {
@@ -158,6 +161,22 @@ export function runStoreContract(name: string, make: () => Store, features: Stor
 
       it('touch() reports missing keys as failed', async () => {
         expect(await store.touch!('missing', 3600)).toBe(false);
+      });
+    }
+
+    if (features.ttl) {
+      const ttl = () => store as Store & { ttl(key: string): Promise<number> };
+
+      it('ttl() reports the remaining lifetime of a stored key', async () => {
+        await store.put('key', 'value', 60);
+
+        const remaining = await ttl().ttl('key');
+        expect(remaining).toBeGreaterThan(0);
+        expect(remaining).toBeLessThanOrEqual(60);
+      });
+
+      it('ttl() reports missing keys as absent', async () => {
+        expect(await ttl().ttl('missing')).toBe(-2);
       });
     }
 
