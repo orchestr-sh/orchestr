@@ -37,6 +37,7 @@ import {
 } from './Events';
 import { GlobalScopeRegistry } from './GlobalScopeRegistry';
 import { ObserverRegistry, type ObserverRegistration } from './Observers';
+import { ChaperoneRegistry } from './Relations/Concerns/ChaperonesInverse';
 import { type AnyGlobalScope } from './Scope';
 
 /**
@@ -1332,6 +1333,11 @@ export abstract class Ensemble extends HasRelationshipsMixin implements SoftDele
 
   /**
    * Save the model to the database
+   *
+   * A successful write ends with the model's chaperoned inverse relations: each
+   * one touches the owner row it points at, the way Laravel's `touchOwners`
+   * keeps touched parents current. The touch is a query-level update, so it
+   * cannot loop through another model's lifecycle.
    */
   async save(): Promise<boolean> {
     // Fire saving event
@@ -1339,11 +1345,13 @@ export abstract class Ensemble extends HasRelationshipsMixin implements SoftDele
       return false;
     }
 
-    if (this.exists) {
-      return this.performUpdate();
+    const saved = this.exists ? await this.performUpdate() : await this.performInsert();
+
+    if (saved) {
+      await ChaperoneRegistry.run(this, 'save');
     }
 
-    return this.performInsert();
+    return saved;
   }
 
   /**
@@ -1684,6 +1692,11 @@ export abstract class Ensemble extends HasRelationshipsMixin implements SoftDele
     if ((await this.fireModelEvent('deleting')) === false) {
       return false;
     }
+
+    // Chaperoned inverse relations clean their child's reference while the row
+    // can still be addressed: a soft-deleted model goes on without the owner
+    // link it is leaving behind.
+    await ChaperoneRegistry.run(this, 'delete');
 
     const deleted =
       this.usesSoftDeletes() && !this.forceDeleting ? await this.runSoftDelete() : await this.runHardDelete();

@@ -549,6 +549,20 @@ export {
   HasManyThrough,
   BelongsTo,
   BelongsToMany,
+  CanBeOneOfMany,
+  SupportsDefaultModels,
+  ChaperonesInverse,
+  ChaperoneRegistry,
+  applyRankedGroupConstraint,
+  rankedGroupAlias,
+} from './Database/Ensemble/Relations';
+export type {
+  OneOfManyAggregate,
+  OneOfManyConstraints,
+  DefaultModelDefinition,
+  ChaperoneLink,
+  RankedGroupRanking,
+  RankedGroupOrdering,
 } from './Database/Ensemble/Relations';
 
 // Polymorphic Relations

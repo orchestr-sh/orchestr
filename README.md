@@ -725,6 +725,105 @@ computed column. Aggregates respect the related model's soft-delete scope and
 global scopes; `withTrashedRelations()` lifts the soft-delete exclusion just as it
 does for eager loads.
 
+### One of Many
+
+A model may own many rows yet want one of them - the newest, the oldest, the
+biggest - as a has-one relation. Rank the group inside the relation itself:
+
+```typescript
+class User extends Ensemble {
+  latestPost() {
+    return this.hasOne(Post, 'user_id').latestOfMany(); // defaults to updated_at
+  }
+
+  firstPost() {
+    return this.hasOne(Post, 'user_id').oldestOfMany('created_at');
+  }
+
+  biggestPost() {
+    return this.hasOne(Post, 'user_id').ofMany('views', 'max');
+  }
+
+  // Narrow the candidates the winner is chosen from
+  topApprovedPost() {
+    return this.hasOne(Post, 'user_id').ofMany('views', 'max', (query) => query.where('approved', true));
+  }
+
+  // Convert an existing has-many, and cap each parent's rows without an aggregate
+  orders() {
+    return this.hasMany(Order, 'user_id');
+  }
+
+  firstOrder() {
+    return this.orders().one(); // one row per parent, primary key order
+  }
+
+  recentOrders() {
+    return this.orders().limit(3); // up to three per parent, in one statement
+  }
+}
+```
+
+Ties on the aggregate column are broken by the primary key (`max` ranks the
+highest key, `min` the lowest), the same rule Eloquent applies. The ranking is a
+`row_number() over (partition by ...)` sub-select embedded in the relation's own
+query, so a direct read, a `with()` eager load, a `has()` existence check and a
+`withCount()` aggregate all see exactly the winner rows and all cost one
+statement however many parents are in play. Morph variants (`morphOne(...).latestOfMany()`)
+partition by the key and type columns, keeping same-key parents of different
+kinds apart.
+
+### Default Models
+
+`belongsTo`, `hasOne`, `morphOne` and the morph inverse can hand back an unsaved
+model instead of `null` when the relation row is missing:
+
+```typescript
+class Post extends Ensemble {
+  user() {
+    return this.belongsTo(User, 'user_id').withDefault({ name: 'Guest Author' });
+  }
+}
+
+const post = await Post.query().where('user_id', null).first();
+await post.load('user');
+post.user?.getAttribute('name'); // 'Guest Author' - an unsaved default, never a row
+```
+
+Defaults are built, never written: reads never insert, the instance carries
+`exists = false` (so it stays distinguishable from a persisted row), it survives
+serialization as the relation's nested object, and saving it creates a correctly
+linked row. `withDefaultOneOfMany()` pairs a default with the latest-of-many
+ranking, and `chaperoneWithDefault()` pairs a chaperoned inverse with one.
+
+### Chaperoned Inverses
+
+Mark a `BelongsTo` (or a `MorphTo`) as a chaperone and the relation keeps the
+child's link looked-after across the declaring model's lifecycle:
+
+```typescript
+class Comment extends Ensemble {
+  post() {
+    return this.belongsTo(Post, 'post_id').chaperone(); // touches the owner's updated_at
+  }
+
+  author() {
+    return this.belongsTo(User, 'author_id').chaperone(['last_activity_at']); // custom columns
+  }
+
+  imageable() {
+    return this.morphTo('imageable').chaperone(); // resolves the owner table per row
+  }
+}
+```
+
+When a comment saves, its owner row's configured touch columns are stamped; when
+it deletes, the child's owner reference is nulled - in the table and in memory -
+so a soft-deleted row stops pinning its owner. Both writes are plain query-builder
+updates, so no owner lifecycle runs: a chain of chaperones cannot loop. The hooks
+register when the relation is first resolved, and `chaperone()` optionally takes
+the touch column or columns to use instead of the owner's `updated_at`.
+
 ## @DynamicRelation Decorator
 
 The `@DynamicRelation` decorator enables dual-mode access to relationships:
@@ -6047,6 +6146,7 @@ npx orchestr deploy:rollback              # point the project back to the previo
 - ✅ Eager/Lazy Loading
 - ✅ Relationship Existence Queries (`has`, `whereHas`, `whereRelation`, `whereBelongsTo`)
 - ✅ Relationship Aggregates (`withCount`, `withSum`, `withExists`, `loadCount`, ...)
+- ✅ One-of-Many Relations (`latestOfMany`, `oldestOfMany`, `ofMany`, `one()`, `limit()`), Default Models (`withDefault`) and Chaperoned Inverses (`chaperone`, `chaperoneWithDefault`)
 - ✅ Pagination (length-aware, simple, and cursor/keyset)
 - ✅ API Resources (`JsonResource`, `ResourceCollection`, response wrapping & conditional attributes) and JSON:API (`JsonApiResource`, includes, sparse fieldsets, pagination members)
 - ✅ Migrations with Schema Builder

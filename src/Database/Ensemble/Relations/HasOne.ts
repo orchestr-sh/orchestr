@@ -1,15 +1,19 @@
 /**
  * HasOne Relationship
  *
- * Represents a one-to-one relationship
+ * Represents a one-to-one relationship, and the one result of a larger
+ * one-to-many one: `latestOfMany`, `oldestOfMany` and `ofMany` rank the related
+ * rows per parent inside the relation's own statement, and `withDefault` reads
+ * a missing relation as an unsaved model instead of null.
  */
 
 import { Ensemble } from '@/Database/Ensemble/Ensemble';
 import { EnsembleBuilder } from '@/Database/Ensemble/EnsembleBuilder';
 import { EnsembleCollection } from '@/Database/Ensemble/EnsembleCollection';
+import { CanBeOneOfMany } from './Concerns/CanBeOneOfMany';
 import { Relation } from './Relation';
 
-export class HasOne<TRelated extends Ensemble, TParent extends Ensemble> extends Relation<TRelated, TParent> {
+export class HasOne<TRelated extends Ensemble, TParent extends Ensemble> extends CanBeOneOfMany<TRelated, TParent> {
   /**
    * The foreign key of the parent model
    */
@@ -41,6 +45,8 @@ export class HasOne<TRelated extends Ensemble, TParent extends Ensemble> extends
       if (parentKey !== null && parentKey !== undefined) {
         this.query.where(this.foreignKey, '=', parentKey);
       }
+
+      this.applyOneOfManyConstraints(this.query);
     }
   }
 
@@ -79,14 +85,21 @@ export class HasOne<TRelated extends Ensemble, TParent extends Ensemble> extends
   addEagerConstraints(models: TParent[]): void {
     const keys = this.getKeys(models, this.localKey);
     this.query.whereIn(this.foreignKey, keys);
+
+    // One statement still covers every parent: the winner sub-select ranks per
+    // group, so different parents get different winners out of the same query.
+    this.applyOneOfManyConstraints(this.query);
   }
 
   /**
    * Initialize the relation on a set of models
+   *
+   * A parent with `withDefault` starts from its unsaved default; the match below
+   * only overwrites it when the eager query actually found the parent's winner.
    */
   initRelation(models: TParent[], relation: string): TParent[] {
     for (const model of models) {
-      model.setRelation(relation, null);
+      model.setRelation(relation, this.getDefaultFor(model));
     }
 
     return models;
@@ -131,14 +144,21 @@ export class HasOne<TRelated extends Ensemble, TParent extends Ensemble> extends
 
   /**
    * Get the results of the relationship
+   *
+   * A parent without a key can have no related row, and neither can one whose
+   * winner query comes back empty: both fall to the default instance, which is
+   * null until the relation asks for one.
    */
   async getResults(): Promise<TRelated | null> {
-    if (!this.getParentKey()) {
-      return null;
+    const parentKey = this.getParentKey();
+
+    if (parentKey === null || parentKey === undefined) {
+      return this.getDefaultFor(this.parent);
     }
 
     this.ensureConstraints();
-    return this.query.first();
+
+    return (await this.query.first()) ?? this.getDefaultFor(this.parent);
   }
 
   /**
@@ -170,6 +190,20 @@ export class HasOne<TRelated extends Ensemble, TParent extends Ensemble> extends
   }
 
   /**
+   * Make a new related instance for the given model
+   *
+   * A default carries the foreign key its row would need, so saving the model a
+   * missing relation handed back inserts the relationship rather than an orphan.
+   */
+  protected newRelatedInstanceFor(parent: TParent): TRelated {
+    const instance = this.related.newInstance();
+
+    instance.setAttribute(this.foreignKey, parent.getAttribute(this.localKey));
+
+    return instance;
+  }
+
+  /**
    * Create a new instance of the related model
    */
   async create(attributes: Record<string, any> = {}): Promise<TRelated> {
@@ -197,11 +231,38 @@ export class HasOne<TRelated extends Ensemble, TParent extends Ensemble> extends
    * Update the parent model on the relationship
    */
   async update(attributes: Record<string, any>): Promise<number> {
+    const parentKey = this.getParentKey();
+
+    // No parent key means no constrained query: skip instead of writing the table.
+    if (parentKey === null || parentKey === undefined) {
+      return 0;
+    }
+
     const updatedAtColumn = this.related.getUpdatedAtColumn();
     if (updatedAtColumn) {
       attributes[updatedAtColumn] = new Date();
     }
 
+    this.ensureConstraints();
+
     return this.query.update(attributes);
+  }
+
+  /**
+   * Touch all related rows of this relation's group
+   *
+   * The parent-key constraint is applied before the update (Orchestr defers
+   * constraints to query time), so a touch only ever stamps this parent's rows;
+   * a parent without a key has no rows, and the write is skipped.
+   */
+  async touch(): Promise<void> {
+    const parentKey = this.getParentKey();
+
+    if (parentKey === null || parentKey === undefined) {
+      return;
+    }
+
+    this.ensureConstraints();
+    await super.touch();
   }
 }

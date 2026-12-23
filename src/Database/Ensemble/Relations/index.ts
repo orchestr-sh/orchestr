@@ -13,6 +13,20 @@ export { HasManyThrough } from './HasManyThrough';
 export { BelongsTo } from './BelongsTo';
 export { BelongsToMany } from './BelongsToMany';
 
+// Relation Concerns
+//
+// The base classes Eloquent keeps in `Relations/Concerns`: one-of-many and
+// default models for the has-one side, the chaperone registry shared by the
+// inverse relations, and the ranked sub-select every group limit compiles.
+export { CanBeOneOfMany } from './Concerns/CanBeOneOfMany';
+export type { OneOfManyAggregate, OneOfManyConstraints } from './Concerns/CanBeOneOfMany';
+export { SupportsDefaultModels } from './Concerns/SupportsDefaultModels';
+export type { DefaultModelDefinition } from './Concerns/SupportsDefaultModels';
+export { ChaperoneRegistry, ChaperonesInverse } from './Concerns/ChaperonesInverse';
+export type { ChaperoneLink } from './Concerns/ChaperonesInverse';
+export { applyRankedGroupConstraint, rankedGroupAlias } from './Concerns/RankedGroup';
+export type { RankedGroupRanking, RankedGroupOrdering } from './Concerns/RankedGroup';
+
 // Polymorphic Relations
 export { MorphMap } from './MorphMap';
 export { MorphOne } from './MorphOne';

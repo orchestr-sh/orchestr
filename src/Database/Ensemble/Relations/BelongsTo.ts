@@ -2,14 +2,23 @@
  * BelongsTo Relationship
  *
  * Represents an inverse one-to-one or many relationship
+ *
+ * The inverse relations are where Eloquent's default models live: `withDefault`
+ * reads a missing owner as an unsaved model instead of null, and `chaperone()`
+ * (with its `chaperoneWithDefault` pair) registers the lifecycle hooks that keep
+ * the child's link to its owner current when the child is saved or deleted.
  */
 
 import { Ensemble } from '@/Database/Ensemble/Ensemble';
 import { EnsembleBuilder } from '@/Database/Ensemble/EnsembleBuilder';
 import { EnsembleCollection } from '@/Database/Ensemble/EnsembleCollection';
+import { ChaperonesInverse } from './Concerns/ChaperonesInverse';
 import { Relation } from './Relation';
 
-export class BelongsTo<TRelated extends Ensemble, TParent extends Ensemble> extends Relation<TRelated, TParent> {
+export class BelongsTo<TRelated extends Ensemble, TParent extends Ensemble> extends ChaperonesInverse<
+  TRelated,
+  TParent
+> {
   /**
    * The foreign key of the parent model
    */
@@ -124,10 +133,13 @@ export class BelongsTo<TRelated extends Ensemble, TParent extends Ensemble> exte
 
   /**
    * Initialize the relation on a set of models
+   *
+   * As with the direct read, a default goes on every model up front and the
+   * match below only replaces it where an owner row was found.
    */
   initRelation(models: TParent[], relation: string): TParent[] {
     for (const model of models) {
-      model.setRelation(relation, null);
+      model.setRelation(relation, this.getDefaultFor(model));
     }
 
     return models;
@@ -169,16 +181,22 @@ export class BelongsTo<TRelated extends Ensemble, TParent extends Ensemble> exte
 
   /**
    * Get the results of the relationship
+   *
+   * A child without a foreign key has no owner to find, and an owner key that
+   * points at a deleted row finds nothing either: with `withDefault` both cases
+   * hand back an unsaved default, distinguishable from a persisted owner by its
+   * `exists` flag; without one, they stay the `null` they have always been.
    */
   async getResults(): Promise<TRelated | null> {
     const foreignKeyValue = this.getForeignKeyValue();
 
-    if (!foreignKeyValue) {
-      return null;
+    if (foreignKeyValue === null || foreignKeyValue === undefined) {
+      return this.getDefaultFor(this.parent);
     }
 
     this.ensureConstraints();
-    return this.query.first();
+
+    return (await this.query.first()) ?? this.getDefaultFor(this.parent);
   }
 
   /**
@@ -210,6 +228,41 @@ export class BelongsTo<TRelated extends Ensemble, TParent extends Ensemble> exte
   }
 
   /**
+   * The child column the chaperone compares against the owner
+   */
+  protected getChaperoneForeignKey(): string {
+    return this.foreignKey;
+  }
+
+  /**
+   * The owner column the child's foreign key names
+   */
+  protected getChaperoneOwnerKey(): string {
+    return this.ownerKey;
+  }
+
+  /**
+   * A belongs-to owns one table, chosen when the relation was defined
+   */
+  protected getChaperoneOwnerTable(): string {
+    return this.related.getTable();
+  }
+
+  /**
+   * A static owner needs no morph type column
+   */
+  protected getChaperoneMorphType(): null {
+    return null;
+  }
+
+  /**
+   * The relation name the chaperone refreshes on its declaring model
+   */
+  protected chaperoneRelationName(): string {
+    return this.relationName;
+  }
+
+  /**
    * Associate the model instance to the given parent
    */
   associate(model: TRelated | null): TParent {
@@ -237,6 +290,25 @@ export class BelongsTo<TRelated extends Ensemble, TParent extends Ensemble> exte
   }
 
   /**
+   * Touch all of the related models for the relationship
+   *
+   * The touch runs on the constrained relation query: the owner key the child
+   * carries is applied first (Laravel applies it at construction time, Orchestr
+   * does it lazily), so only this child's owner row is stamped. A child with no
+   * foreign key owns no row to touch, and the update is skipped entirely.
+   */
+  async touch(): Promise<void> {
+    const foreignKeyValue = this.getForeignKeyValue();
+
+    if (foreignKeyValue === null || foreignKeyValue === undefined) {
+      return;
+    }
+
+    this.ensureConstraints();
+    await super.touch();
+  }
+
+  /**
    * Execute the query as a "select" statement
    * Override base to return single model instead of array
    */
@@ -247,8 +319,20 @@ export class BelongsTo<TRelated extends Ensemble, TParent extends Ensemble> exte
 
   /**
    * Update the parent model on the relationship
+   *
+   * A child without a foreign key owns no row to write: the constraint is only
+   * applied when the key exists, so the update is skipped rather than running
+   * against every row of the owner table.
    */
   async update(attributes: Record<string, any>): Promise<number> {
+    const foreignKeyValue = this.getForeignKeyValue();
+
+    if (foreignKeyValue === null || foreignKeyValue === undefined) {
+      return 0;
+    }
+
+    this.ensureConstraints();
+
     return this.query.update(attributes);
   }
 
