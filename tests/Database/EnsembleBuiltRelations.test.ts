@@ -79,12 +79,15 @@ function assertRelationExports(pkg: any): void {
     'MorphToMany',
     'MorphedByMany',
     'MorphMap',
+    'Pivot',
+    'MorphPivot',
   ]) {
     expect(typeof pkg[name], `${name} in ${pkg === undefined ? 'missing module' : 'built output'}`).toBe('function');
   }
 
   expect(Object.getPrototypeOf(pkg.HasManyThrough)).toBe(pkg.HasOneOrManyThrough);
   expect(Object.getPrototypeOf(pkg.HasOneOrManyThrough)).toBe(pkg.Relation);
+  expect(Object.getPrototypeOf(pkg.MorphPivot)).toBe(pkg.Pivot);
 }
 
 /**

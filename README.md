@@ -514,15 +514,49 @@ export class User extends Ensemble {
 
 // Attach/Detach
 await user.roles().attach([1, 2, 3]);
+await user.roles().attach(4, { expires_at: '2027-01-01' }); // pivot values per row
 await user.roles().detach([1]);
 
-// Sync (detach all, attach new)
-await user.roles().sync([1, 2, 3]);
+// Sync (returns { attached, detached, updated })
+const changes = await user.roles().sync({ 1: { expires_at: 'soon' }, 2: {} });
+await user.roles().syncWithoutDetaching([3]);
+await user.roles().syncWithPivotValues([4, 5], { expires_at: 'shared' });
+
+// Toggle existing rows off and missing rows on
+await user.roles().toggle([2, 6]); // { attached: [6], detached: [2] }
+
+// Update an attached pivot row
+await user.roles().updateExistingPivot(1, { expires_at: 'extended' });
 
 // Query pivot
 const activeRoles = await user.roles()
   .wherePivot('expires_at', '>', new Date())
+  .orderByPivot('expires_at')
   .get();
+
+// Pivot rows are first-class models: read them off each related row
+const [role] = await user.roles().getResults();
+role.getRelation('pivot').getAttribute('expires_at'); // the Pivot model
+
+// Use a custom pivot class for casts, events, timestamps, soft deletes
+import { Pivot } from '@orchestr-sh/orchestr';
+
+export class RoleUser extends Pivot {
+  static casts = { expires_at: 'datetime' };
+}
+
+export class DetailedUser extends Ensemble {
+  detailedRoles(): BelongsToMany<Role, DetailedUser> {
+    return this.belongsToMany(Role, 'role_user').using(RoleUser).withTimestamps();
+  }
+}
+
+// Custom accessor name instead of `pivot`
+this.belongsToMany(Role, 'role_user').as('meta');
+
+// Polymorphic many-to-many rows hydrate as MorphPivot, whose keyed writes
+// always carry the morph type column
+await post.tags().attach([1, 2]); // MorphToMany / MorphedByMany
 ```
 
 ### Through Relationships
