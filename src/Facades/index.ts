@@ -32,3 +32,4 @@ export { Lang } from './Lang';
 export { Process } from './Process';
 export { Concurrency } from './Concurrency';
 export { Context } from './Context';
+export { Log } from './Log';
