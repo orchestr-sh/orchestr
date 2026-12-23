@@ -3,17 +3,19 @@
  *
  * Compiles a `Blueprint` into DDL statements for one database dialect.
  *
- * Every dialect decision lives here: how a column type is spelled, whether an
- * auto-incrementing key is declared inline or as a table constraint, what a
- * default value literal looks like, where an index or a foreign key may be
- * attached, and which catalog query answers `hasTable` / `hasColumn`. The
- * schema builder owns the fluent API and executes statements; adding a driver
- * means adding a grammar subclass, never editing the builder.
+ * Every dialect decision lives here: how a column type is spelled, which
+ * modifiers follow the type and in what order, whether an auto-incrementing
+ * key is declared inline or as a table constraint, what a default value
+ * literal looks like, where an index or a foreign key may be attached, and
+ * which catalog query answers `hasTable` / `hasColumn`. The schema builder
+ * owns the fluent API and executes statements; adding a driver means adding a
+ * grammar subclass, never editing the builder.
  *
  * It extends the query grammar so both halves of the compiler share one set of
  * identifier-wrapping and literal-quoting rules.
  */
 
+import type { Expression } from '@/Database/Query/Expression';
 import { QueryGrammar } from '@/Database/Query/Grammars';
 import type { Blueprint, BlueprintCommand, IndexDefinition } from '../Blueprint';
 import type { ColumnDefinition } from '../ColumnDefinition';
@@ -30,33 +32,71 @@ export interface SchemaConnection {
 /**
  * A column type every dialect is expected to understand. Dialects map these
  * onto their own spellings and list what they add (`ulid`, `jsonb`, ...).
+ * `raw` columns are absent on purpose: their definition is the SQL and is
+ * checked before this list is consulted.
  */
 const KNOWN_COLUMN_TYPES = new Set([
   'bigIncrements',
   'bigInteger',
   'binary',
   'boolean',
+  'char',
+  'computed',
   'date',
+  'dateTimeTz',
   'datetime',
   'decimal',
   'double',
   'enum',
   'float',
+  'geography',
+  'geometry',
   'increments',
   'integer',
+  'ipAddress',
   'json',
   'jsonb',
   'longText',
+  'macAddress',
+  'mediumInteger',
   'mediumText',
+  'set',
   'smallInteger',
   'string',
   'text',
+  'time',
   'timestamp',
+  'timestampTz',
+  'timeTz',
   'tinyInteger',
+  'tinyText',
   'ulid',
   'uuid',
   'vector',
+  'year',
 ]);
+
+/**
+ * The integer-family types a counter clause can be attached to, mirroring the
+ * serial list Laravel's grammars check before emitting an auto-increment
+ * keyword. The dedicated `*Increments` types are counted as serial by name.
+ */
+const SERIAL_TYPES = new Set([
+  'bigIncrements',
+  'increments',
+  'integer',
+  'bigInteger',
+  'mediumInteger',
+  'smallInteger',
+  'tinyInteger',
+]);
+
+/**
+ * What may name a character set, collation or storage engine: these land in
+ * the statement text unquoted or as a wrapped identifier, so nothing that
+ * could smuggle SQL is accepted.
+ */
+const OPTION_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
 
 export abstract class SchemaGrammar extends QueryGrammar {
   // -------------------------------------------------------------------------
@@ -88,6 +128,15 @@ export abstract class SchemaGrammar extends QueryGrammar {
     return false;
   }
 
+  /**
+   * The column modifiers this dialect compiles, in the order they follow the
+   * column type. Dialects list theirs; the base keeps the shape every driver
+   * shares.
+   */
+  protected columnModifiers(): string[] {
+    return ['Nullable', 'Default', 'Increment', 'Position'];
+  }
+
   // -------------------------------------------------------------------------
   // Statements
   // -------------------------------------------------------------------------
@@ -100,12 +149,14 @@ export abstract class SchemaGrammar extends QueryGrammar {
       this.compileCreateTable(blueprint),
       ...this.compileIndexes(blueprint),
       ...this.compileForeignKeys(blueprint, true),
+      ...this.compileColumnComments(blueprint),
     ]);
   }
 
   /**
    * Compile every statement needed to alter an existing table, in execution
-   * order: new columns, then commands, then indexes and foreign keys.
+   * order: new columns, then commands, then indexes and foreign keys, then
+   * the column comments a dialect stores outside the column definition.
    */
   compileAlter(blueprint: Blueprint): string[] {
     const statements: string[] = [];
@@ -120,6 +171,7 @@ export abstract class SchemaGrammar extends QueryGrammar {
 
     statements.push(...this.compileIndexes(blueprint));
     statements.push(...this.compileForeignKeys(blueprint, false));
+    statements.push(...this.compileColumnComments(blueprint));
 
     return this.statements(statements);
   }
@@ -138,7 +190,7 @@ export abstract class SchemaGrammar extends QueryGrammar {
       .map((column) => this.compileColumnDefinition(column, inlinePrimaryKey))
       .join(', ');
 
-    let sql = `CREATE TABLE ${this.wrapTable(blueprint.table)} (${columns}`;
+    let sql = `CREATE${this.temporaryClause(blueprint)} TABLE ${this.wrapTable(blueprint.table)} (${columns}`;
 
     if (primary.length > 0 && !inlinePrimaryKey) {
       sql += `, PRIMARY KEY (${this.columnize(primary)})`;
@@ -150,26 +202,81 @@ export abstract class SchemaGrammar extends QueryGrammar {
   }
 
   /**
-   * Compile a single column definition.
+   * The `TEMPORARY` keyword between `CREATE` and `TABLE` when the blueprint
+   * asked for a session-scoped table. Every supported dialect has the form.
+   */
+  protected temporaryClause(blueprint: Blueprint): string {
+    return blueprint.isTemporary ? ' TEMPORARY' : '';
+  }
+
+  /**
+   * Compile a single column definition: the wrapped name, the dialect's
+   * spelling of the type, and the modifiers in the order this grammar lists.
    */
   compileColumnDefinition(column: ColumnDefinition, inlinePrimaryKey: boolean = this.inlinesPrimaryKey()): string {
     let sql = `${this.wrap(column.name)} ${this.columnType(column)}`;
 
-    if (!column.isNullable) {
-      sql += ' NOT NULL';
+    for (const modifier of this.columnModifiers()) {
+      sql += this.modifyColumn(modifier, column, inlinePrimaryKey);
     }
 
-    if (column.defaultValue !== undefined) {
-      sql += ` DEFAULT ${this.compileDefaultValue(column)}`;
+    return sql;
+  }
+
+  /**
+   * Run one named column modifier. A grammar that has no statement for a
+   * modifier - because the dialect cannot express it - compiles an empty
+   * string, the way Laravel's per-grammar modifier lists work.
+   */
+  protected modifyColumn(modifier: string, column: ColumnDefinition, inlinePrimaryKey: boolean): string {
+    const method = (this as any)[`modify${modifier}`];
+
+    return typeof method === 'function' ? method.call(this, column, inlinePrimaryKey) : '';
+  }
+
+  /**
+   * `NOT NULL` unless the column said it may hold NULL.
+   */
+  protected modifyNullable(column: ColumnDefinition): string {
+    return column.isNullable ? '' : ' NOT NULL';
+  }
+
+  /**
+   * The column's default value, rendered as a literal the driver accepts.
+   */
+  protected modifyDefault(column: ColumnDefinition): string {
+    return column.defaultValue === undefined ? '' : ` DEFAULT ${this.compileDefaultValue(column)}`;
+  }
+
+  /**
+   * The counter clause, or the inline primary key a non-counting primary column
+   * gets on the dialects that declare it on the column.
+   */
+  protected modifyIncrement(column: ColumnDefinition, inlinePrimaryKey: boolean): string {
+    if (column.isAutoIncrement && this.isSerialColumn(column)) {
+      return this.compileAutoIncrement(column);
     }
 
-    if (column.isAutoIncrement) {
-      sql += this.compileAutoIncrement(column);
-    } else if (column.isPrimary && inlinePrimaryKey) {
-      sql += ' PRIMARY KEY';
+    if (column.isPrimary && inlinePrimaryKey) {
+      return ' PRIMARY KEY';
     }
 
-    return `${sql}${this.compileColumnPosition(column)}`;
+    return '';
+  }
+
+  /**
+   * Column placement (`AFTER` / `FIRST`); only dialects that support it
+   * override this.
+   */
+  protected modifyPosition(column: ColumnDefinition): string {
+    return this.compileColumnPosition(column);
+  }
+
+  /**
+   * Whether this column's type can carry the auto-increment keyword at all.
+   */
+  protected isSerialColumn(column: ColumnDefinition): boolean {
+    return SERIAL_TYPES.has(column.type);
   }
 
   /**
@@ -177,6 +284,27 @@ export abstract class SchemaGrammar extends QueryGrammar {
    */
   compileAddColumn(blueprint: Blueprint, column: ColumnDefinition): string {
     return `ALTER TABLE ${this.wrapTable(blueprint.table)} ADD COLUMN ${this.compileColumnDefinition(column)}`;
+  }
+
+  /**
+   * The statements that store a column comment outside the table definition.
+   * MySQL folds the comment into the column itself, so the base compiles
+   * nothing; PostgreSQL answers with `COMMENT ON COLUMN`.
+   */
+  protected compileColumnComments(blueprint: Blueprint): string[] {
+    return [];
+  }
+
+  /**
+   * The columns whose comment a dialect may have to store after the table
+   * exists: the added definitions plus the ones a `change()` command carries.
+   */
+  protected commentedColumns(blueprint: Blueprint): ColumnDefinition[] {
+    const changed = blueprint.commands
+      .filter((command) => command.type === 'change')
+      .flatMap((command) => command.definitions ?? []);
+
+    return [...blueprint.columns, ...changed];
   }
 
   /**
@@ -206,9 +334,18 @@ export abstract class SchemaGrammar extends QueryGrammar {
 
   /**
    * The SQL type for a column. Dialects override this; the base only checks
-   * that the blueprint asked for a type the compiler knows about.
+   * that the blueprint asked for a type the compiler knows about. A `raw`
+   * column brings its own definition and bypasses both checks.
    */
   protected columnType(column: ColumnDefinition): string {
+    if (column.type === 'raw') {
+      if (!column.definition) {
+        throw new Error(`Cannot add raw column [${column.name}] without a definition.`);
+      }
+
+      return column.definition;
+    }
+
     if (!KNOWN_COLUMN_TYPES.has(column.type)) {
       throw new Error(`Unsupported column type [${column.type}] for column [${column.name}].`);
     }
@@ -262,6 +399,47 @@ export abstract class SchemaGrammar extends QueryGrammar {
     }
 
     return `VECTOR(${dimensions})`;
+  }
+
+  /**
+   * The `CHAR(n)` spelling, sized like every other fixed-width column.
+   */
+  protected charType(column: ColumnDefinition): string {
+    return `CHAR(${this.integer(column.length ?? 255, 'length')})`;
+  }
+
+  /**
+   * A time family type with optional fractional-second precision, e.g.
+   * `TIMESTAMP(3) WITH TIME ZONE` or bare `TIMESTAMP`.
+   */
+  protected temporalType(column: ColumnDefinition, keyword: string, zone?: string): string {
+    const precision = column.precision === undefined ? '' : `(${this.integer(column.precision, 'precision')})`;
+    const zoneClause = zone ? ` ${zone}` : '';
+
+    return `${keyword}${precision}${zoneClause}`;
+  }
+
+  /**
+   * A quoted value list for the `ENUM(...)` / `SET(...)` spellings.
+   */
+  protected quotedValueList(column: ColumnDefinition): string {
+    if (!column.enumValues || column.enumValues.length === 0) {
+      throw new Error(`Cannot declare [${column.name}] as an enum/set without any allowed values.`);
+    }
+
+    return column.enumValues.map((value) => this.quoteLiteral(String(value))).join(', ');
+  }
+
+  /**
+   * Validate a character set, collation or engine name before it reaches the
+   * statement text.
+   */
+  protected optionName(value: string, label: string): string {
+    if (!OPTION_NAME.test(value)) {
+      throw new Error(`Invalid ${label} name [${value}].`);
+    }
+
+    return value;
   }
 
   // -------------------------------------------------------------------------
@@ -326,15 +504,27 @@ export abstract class SchemaGrammar extends QueryGrammar {
 
   /**
    * Compile the standalone index statements for a blueprint. Primary keys are
-   * part of the table definition, unique/plain indexes and vector indexes each
-   * get their own statement through the compiler their type names.
+   * part of the table definition; unique/plain, vector, full-text and spatial
+   * indexes each get their own statement through the compiler their type names.
    */
   protected compileIndexes(blueprint: Blueprint): string[] {
     return blueprint.indexes
       .filter((index) => index.type !== 'primary')
-      .map((index) =>
-        index.type === 'vector' ? this.compileVectorIndex(blueprint, index) : this.compileIndex(blueprint, index)
-      );
+      .map((index) => {
+        if (index.type === 'vector') {
+          return this.compileVectorIndex(blueprint, index);
+        }
+
+        if (index.type === 'fulltext') {
+          return this.compileFullTextIndex(blueprint, index);
+        }
+
+        if (index.type === 'spatial') {
+          return this.compileSpatialIndex(blueprint, index);
+        }
+
+        return this.compileIndex(blueprint, index);
+      });
   }
 
   /**
@@ -342,7 +532,7 @@ export abstract class SchemaGrammar extends QueryGrammar {
    */
   compileIndex(blueprint: Blueprint, index: IndexDefinition): string {
     const keyword = index.type === 'unique' ? 'CREATE UNIQUE INDEX' : 'CREATE INDEX';
-    const name = index.name || this.createIndexName(blueprint.table, index.columns, index.type);
+    const name = index.name || this.createIndexName(blueprint.table, this.namedColumns(index), index.type);
 
     return `${keyword} ${this.wrap(name)} ON ${this.wrapTable(blueprint.table)} (${this.columnize(index.columns)})`;
   }
@@ -357,6 +547,36 @@ export abstract class SchemaGrammar extends QueryGrammar {
    */
   compileVectorIndex(blueprint: Blueprint, index: IndexDefinition): string {
     return this.unsupported('vector indexes');
+  }
+
+  /**
+   * Compile a full-text index statement. MySQL and PostgreSQL have one; the
+   * base refuses like Laravel's grammar does.
+   */
+  compileFullTextIndex(blueprint: Blueprint, index: IndexDefinition): string {
+    return this.unsupported('fulltext indexes');
+  }
+
+  /**
+   * Compile a spatial index statement.
+   */
+  compileSpatialIndex(blueprint: Blueprint, index: IndexDefinition): string {
+    return this.unsupported('spatial indexes');
+  }
+
+  /**
+   * The index name a blueprint must have: the declared one, or the name this
+   * grammar would have generated. A raw-expression column list has no name to
+   * derive one from, so it has to come with an explicit one.
+   */
+  protected namedColumns(index: IndexDefinition): string[] {
+    const names = index.columns.filter((column): column is string => typeof column === 'string');
+
+    if (names.length !== index.columns.length || names.length === 0) {
+      throw new Error('Cannot create an index over a raw expression without naming it.');
+    }
+
+    return names;
   }
 
   /**
@@ -445,11 +665,21 @@ export abstract class SchemaGrammar extends QueryGrammar {
 
   /**
    * Default index name for a set of columns, matching the convention Laravel
-   * uses: `<table>_<columns>_index` / `_unique`, with vector indexes keeping
-   * their own `_vector_index` suffix so the two kinds never collide.
+   * uses: `<table>_<columns>_<type>` with a readable per-kind suffix, so the
+   * plain, unique, vector, full-text and spatial keys of the same column never
+   * collide.
    */
   createIndexName(tableName: string, columns: string[], type: string): string {
-    const suffix = type === 'unique' ? 'unique' : type === 'vector' ? 'vector_index' : 'index';
+    const suffix =
+      type === 'unique'
+        ? 'unique'
+        : type === 'vector'
+          ? 'vector_index'
+          : type === 'fulltext'
+            ? 'fulltext'
+            : type === 'spatial'
+              ? 'spatial'
+              : 'index';
 
     return `${tableName}_${columns.join('_')}_${suffix}`;
   }
@@ -465,8 +695,8 @@ export abstract class SchemaGrammar extends QueryGrammar {
    * The columns a primary key covers: table-level `primary()` declarations
    * plus columns that marked themselves primary.
    */
-  protected primaryKeyColumns(blueprint: Blueprint): string[] {
-    const columns = new Set<string>();
+  protected primaryKeyColumns(blueprint: Blueprint): (string | Expression)[] {
+    const columns = new Set<string | Expression>();
 
     for (const index of blueprint.indexes) {
       if (index.type === 'primary') {
@@ -492,6 +722,18 @@ export abstract class SchemaGrammar extends QueryGrammar {
    */
   compileCommand(blueprint: Blueprint, command: BlueprintCommand): string[] {
     switch (command.type) {
+      case 'createTable':
+        return [this.compileCreateTable(blueprint)];
+      case 'dropTable':
+        return [this.compileDropTable(blueprint.table)];
+      case 'dropIfExistsTable':
+        return [this.compileDropTableIfExists(blueprint.table)];
+      case 'renameTable':
+        if (!command.to) {
+          throw new Error('Cannot rename a table without the name it moves to.');
+        }
+
+        return [this.compileRenameTable(blueprint.table, command.to)];
       case 'dropColumn':
         return this.compileDropColumns(blueprint, command.columns ?? []);
       case 'dropIndex':
@@ -502,6 +744,10 @@ export abstract class SchemaGrammar extends QueryGrammar {
         return this.compileDropPrimary(blueprint);
       case 'dropForeign':
         return this.compileDropForeign(blueprint, this.keyName(blueprint, command, 'foreign'));
+      case 'dropFullText':
+        return this.compileDropFullText(blueprint, this.keyName(blueprint, command, 'fulltext'));
+      case 'dropSpatialIndex':
+        return this.compileDropSpatialIndex(blueprint, this.keyName(blueprint, command, 'spatial'));
       case 'dropVectorIndex':
         return this.compileDropIndex(blueprint, this.keyName(blueprint, command, 'vector'));
       case 'renameColumn':
@@ -522,7 +768,7 @@ export abstract class SchemaGrammar extends QueryGrammar {
   protected keyName(
     blueprint: Blueprint,
     command: BlueprintCommand,
-    kind: 'index' | 'unique' | 'foreign' | 'vector'
+    kind: 'index' | 'unique' | 'foreign' | 'vector' | 'fulltext' | 'spatial'
   ): string {
     if (command.name) {
       return command.name;
@@ -559,6 +805,21 @@ export abstract class SchemaGrammar extends QueryGrammar {
     }
 
     return [`DROP INDEX IF EXISTS ${this.wrap(name)}`];
+  }
+
+  /**
+   * Compile dropping a full-text index. Only the dialects that can create one
+   * can take it back apart.
+   */
+  protected compileDropFullText(blueprint: Blueprint, name: string): string[] {
+    return this.unsupported('fulltext index removal');
+  }
+
+  /**
+   * Compile dropping a spatial index.
+   */
+  protected compileDropSpatialIndex(blueprint: Blueprint, name: string): string[] {
+    return this.unsupported('spatial index removal');
   }
 
   /**

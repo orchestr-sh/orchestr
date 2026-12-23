@@ -346,4 +346,232 @@ describe.skipIf(!WITH_BETTER_SQLITE)('SchemaBuilder (better-sqlite3)', () => {
 
     spy.mockRestore();
   });
+
+  it('creates the everyday column surface and reads the generated columns back', async () => {
+    await schema.create('everything', (table) => {
+      table.id();
+      table.char('code', 8);
+      table.tinyText('note');
+      table.mediumInteger('mid');
+      table.unsignedSmallInteger('small_unsigned');
+      table.unsignedTinyInteger('tiny_unsigned');
+      table.year('made');
+      table.ipAddress('visitor');
+      table.macAddress('device');
+      table.timestampTz('stamp_tz').nullable();
+      table.timeTz('at_time_tz').nullable();
+      table.dateTimeTz('closed_at').nullable();
+      table.geography('area');
+      table.rawColumn('score', 'DECIMAL(5, 2) DEFAULT 0');
+      table.string('tag', 32).collation('RTRIM');
+      table.integer('base');
+      table.integer('doubled').storedAs('"base" * 2');
+      table.string('upper_tag').virtualAs('UPPER("tag")');
+    });
+
+    await connection.table('everything').insert({
+      code: 'AB',
+      note: 'n',
+      mid: 1,
+      small_unsigned: 2,
+      tiny_unsigned: 3,
+      made: 2026,
+      visitor: '::1',
+      device: 'AA:BB:CC:DD:EE:FF',
+      area: 'x',
+      base: 21,
+      tag: 'hi',
+    });
+
+    const [row] = await connection.table('everything').get();
+    expect(row.doubled).toBe(42);
+    expect(row.upper_tag).toBe('HI');
+    expect(row.score).toBe(0);
+
+    const columns = await connection.select('PRAGMA table_xinfo("everything")');
+    expect(columns.map((column) => column.name)).toEqual([
+      'id',
+      'code',
+      'note',
+      'mid',
+      'small_unsigned',
+      'tiny_unsigned',
+      'made',
+      'visitor',
+      'device',
+      'stamp_tz',
+      'at_time_tz',
+      'closed_at',
+      'area',
+      'score',
+      'tag',
+      'base',
+      'doubled',
+      'upper_tag',
+    ]);
+
+    await expect(schema.hasColumn('everything', 'stamp_tz')).resolves.toBe(true);
+  });
+
+  it('refuses columns and keys SQLite has no representation for', async () => {
+    await expect(schema.create('row', (table) => table.set('flags', ['a', 'b']))).rejects.toThrow(
+      /does not support the column type \[set\]/
+    );
+    await expect(schema.create('row', (table) => table.computed('size', '1 + 1'))).rejects.toThrow(
+      /requires a type, see the virtualAs \/ storedAs modifiers/
+    );
+    await expect(
+      schema.create('posts', (table) => {
+        table.text('body');
+        table.fullText('body');
+      })
+    ).rejects.toThrow(/does not support fulltext indexes/);
+    await expect(
+      schema.create('posts', (table) => {
+        table.geometry('point');
+        table.spatialIndex('point');
+      })
+    ).rejects.toThrow(/does not support spatial indexes/);
+
+    await expect(schema.hasTable('row')).resolves.toBe(false);
+    await expect(schema.hasTable('posts')).resolves.toBe(false);
+  });
+
+  it('creates a temporary table, uses it and drops it again', async () => {
+    await schema.create('scratch', (table) => {
+      table.id();
+      table.string('value');
+      table.temporary();
+    });
+
+    await connection.table('scratch').insert({ value: 'working' });
+    expect(await schema.hasColumn('scratch', 'value')).toBe(true);
+
+    await schema.drop('scratch');
+    await expect(schema.hasTable('scratch')).resolves.toBe(false);
+  });
+
+  it('creates an index over a raw expression and drops it by name', async () => {
+    await schema.create('users', (table) => {
+      table.id();
+      table.string('email');
+      table.rawIndex('LOWER("email")', 'users_email_lower_index');
+    });
+
+    const indexNames = async () => (await connection.select('PRAGMA index_list("users")')).map((row) => row.name);
+
+    expect(await indexNames()).toEqual(['users_email_lower_index']);
+
+    await schema.table('users', (table) => {
+      table.dropIndex('users_email_lower_index');
+    });
+
+    expect(await indexNames()).toEqual([]);
+  });
+
+  it('declares identifier keys and morph variants that store and index', async () => {
+    await schema.create('documents', (table) => {
+      table.uuid('id').primary();
+    });
+
+    await schema.create('authors', (table) => {
+      table.ulid('ulid').primary();
+    });
+
+    await schema.create('drafts', (table) => {
+      table.ulid('ulid').primary();
+      table.foreignUuid('document_id').constrained('documents', 'id').cascadeOnDelete();
+      table.foreignUlid('author_id').nullable().constrained('authors', 'ulid');
+      table.uuidMorphs('subject');
+    });
+
+    expect((await columnInfo('drafts')).map((column) => column.name)).toEqual([
+      'ulid',
+      'document_id',
+      'author_id',
+      'subject_type',
+      'subject_id',
+    ]);
+
+    const indexNames = (await connection.select('PRAGMA index_list("drafts")')).map((row) => row.name);
+    expect(indexNames).toContain('drafts_subject_type_subject_id_index');
+
+    // The pair stores, and the constrained identifier keys enforce their parents.
+    await connection.query('PRAGMA foreign_keys = ON');
+
+    const uuid = '3f2504e0-4f89-11d3-9a0c-0305e82c3301';
+    const ulid = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+
+    await connection.table('documents').insert({ id: uuid });
+    await connection.table('authors').insert({ ulid });
+    await connection.table('drafts').insert({
+      ulid,
+      document_id: uuid,
+      author_id: ulid,
+      subject_type: 'documents',
+      subject_id: uuid,
+    });
+
+    expect(await connection.table('drafts').count()).toBe(1);
+
+    await expect(
+      connection.table('drafts').insert({
+        ulid: '01ARZ3NDEKTSV4RRFFQ69G5FAW',
+        document_id: '3f2504e0-4f89-11d3-9a0c-000000000000',
+        author_id: null,
+        subject_type: 'documents',
+        subject_id: uuid,
+      })
+    ).rejects.toThrow(/FOREIGN KEY/);
+  });
+
+  it('drops the columns the identity helpers leave behind', async () => {
+    await schema.create('comments', (table) => {
+      table.id();
+      table.morphs('commentable');
+      table.rememberToken();
+      table.timestampsTz();
+      table.softDeletesTz();
+    });
+
+    await schema.table('comments', (table) => {
+      table.dropMorphs('commentable');
+      table.dropRememberToken();
+      table.dropTimestampsTz();
+      table.dropSoftDeletesTz();
+    });
+
+    expect((await columnInfo('comments')).map((column) => column.name)).toEqual(['id']);
+
+    const indexNames = await connection.select('PRAGMA index_list("comments")');
+    expect(indexNames.filter((row) => row.name === 'comments_commentable_type_commentable_id_index')).toEqual([]);
+  });
+
+  it('runs the blueprint exactly as toSql compiles it', async () => {
+    const statements: string[] = [];
+    const spy = vi.spyOn(connection, 'query').mockImplementation(async (sql: string) => {
+      statements.push(sql);
+
+      return adapter.query(sql);
+    });
+
+    try {
+      await schema.create('reports', (table) => {
+        table.id();
+        table.string('title');
+        table.index('title');
+        expect(table.toSql(schema.getGrammar())).toEqual([
+          'CREATE TABLE "reports" ("id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, "title" VARCHAR(255) NOT NULL)',
+          'CREATE INDEX "reports_title_index" ON "reports" ("title")',
+        ]);
+      });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(statements).toEqual([
+      'CREATE TABLE "reports" ("id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, "title" VARCHAR(255) NOT NULL)',
+      'CREATE INDEX "reports_title_index" ON "reports" ("title")',
+    ]);
+  });
 });

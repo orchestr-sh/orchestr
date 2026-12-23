@@ -76,4 +76,14 @@ describe('MariaDbSchemaGrammar', () => {
   it('still has no extension mechanism', () => {
     expect(() => grammar.compileCreateExtension('vector')).toThrow(/Extensions are only supported by Postgres/);
   });
+
+  it('spells the geometry SRID the MariaDB way', () => {
+    expect(
+      grammar.compileCreate(
+        createBlueprint('places', (table) => {
+          table.geometry('point', 'point', 4326);
+        })
+      )
+    ).toEqual(['CREATE TABLE `places` (`point` POINT REF_SYSTEM_ID=4326 NOT NULL)']);
+  });
 });

@@ -166,12 +166,12 @@ describe('SchemaBuilder (mysql, compiled statements)', () => {
     );
   });
 
-  it('refuses to modify a column, because MySQL cannot', async () => {
-    const { schema } = schemaFor('mysql');
+  it('redefines a column in place with MODIFY', async () => {
+    const { schema, sqls } = schemaFor('mysql');
 
-    await expect(schema.table('users', (table) => table.string('name').change())).rejects.toThrow(
-      /does not support modifying table columns/
-    );
+    await schema.table('users', (table) => table.string('name', 100).nullable().change());
+
+    expect(sqls()).toEqual(['ALTER TABLE `users` MODIFY `name` VARCHAR(100)']);
   });
 });
 
@@ -320,5 +320,102 @@ describe('SchemaBuilder vectors', () => {
       'ALTER TABLE `posts` DROP INDEX `posts_embedding_vector_index`',
       'ALTER TABLE `posts` ADD VECTOR INDEX `posts_embedding_vector_index` (`embedding`) M=6 DISTANCE=cosine',
     ]);
+  });
+});
+
+describe('SchemaBuilder blueprint parity (compiled statements)', () => {
+  it('creates a temporary table with its charset and engine on MySQL', async () => {
+    const { schema, sqls } = schemaFor('mysql');
+
+    await schema.create('scratch', (table) => {
+      table.id();
+      table.temporary();
+      table.charset('utf8mb4');
+      table.engine('InnoDB');
+    });
+
+    expect(sqls()[0]).toBe(
+      'CREATE TEMPORARY TABLE `scratch` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, PRIMARY KEY (`id`)) ' +
+        'DEFAULT CHARACTER SET utf8mb4 ENGINE = InnoDB'
+    );
+  });
+
+  it('runs full-text keys and their drops through create and table', async () => {
+    const { schema, sqls } = schemaFor('mysql');
+
+    await schema.create('posts', (table) => {
+      table.id();
+      table.text('body');
+      table.fullText('body');
+    });
+    await schema.table('posts', (table) => {
+      table.dropFullText(['body']);
+    });
+
+    expect(sqls()).toEqual([
+      'CREATE TABLE `posts` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `body` TEXT NOT NULL, PRIMARY KEY (`id`))',
+      'ALTER TABLE `posts` ADD FULLTEXT `posts_body_fulltext` (`body`)',
+      'ALTER TABLE `posts` DROP INDEX `posts_body_fulltext`',
+    ]);
+  });
+
+  it('stores Postgres column comments as statements of their own', async () => {
+    const { schema, sqls } = schemaFor('postgres');
+
+    await schema.create('users', (table) => {
+      table.id();
+      table.string('email').comment('contact');
+    });
+    await schema.table('users', (table) => {
+      table.integer('votes').default(0).comment('tally');
+    });
+
+    expect(sqls()).toEqual([
+      'CREATE TABLE "users" ("id" BIGSERIAL NOT NULL, "email" VARCHAR(255) NOT NULL, PRIMARY KEY ("id"))',
+      `COMMENT ON COLUMN "users"."email" IS 'contact'`,
+      'ALTER TABLE "users" ADD COLUMN "votes" INTEGER NOT NULL DEFAULT 0',
+      `COMMENT ON COLUMN "users"."votes" IS 'tally'`,
+    ]);
+  });
+
+  it('compiles the temporal surface on every dialect through the builder', async () => {
+    const { schema: mysql, sqls: mysqlSqls } = schemaFor('mysql');
+    const { schema: postgres, sqls: postgresSqls } = schemaFor('postgres');
+
+    const declare = (table: any) => {
+      table.timestampTz('seen_at', 3);
+      table.timeTz('open_until');
+      table.dateTimeTz('closed_at');
+      table.year('founded');
+    };
+
+    await mysql.create('events', declare);
+    await postgres.create('events', declare);
+
+    expect(mysqlSqls()[0]).toBe(
+      'CREATE TABLE `events` (`seen_at` TIMESTAMP(3) NOT NULL, `open_until` TIME NOT NULL, ' +
+        '`closed_at` DATETIME NOT NULL, `founded` YEAR NOT NULL)'
+    );
+    expect(postgresSqls()[0]).toBe(
+      'CREATE TABLE "events" ("seen_at" TIMESTAMP(3) WITH TIME ZONE NOT NULL, "open_until" TIME WITH TIME ZONE NOT NULL, ' +
+        '"closed_at" TIMESTAMP WITH TIME ZONE NOT NULL, "founded" INTEGER NOT NULL)'
+    );
+  });
+
+  it('carries the configured table prefix onto new blueprints', async () => {
+    const { adapter, queries } = recordAdapter();
+    const connection = new Connection(adapter, { driver: 'mysql', database: 'db', prefix: 'app_' });
+    const schema = new SchemaBuilder(connection);
+
+    expect(schema.getPrefix()).toBe('app_');
+
+    let seen = '';
+    await schema.create('users', (table) => {
+      table.id();
+      seen = table.getPrefix();
+    });
+
+    expect(seen).toBe('app_');
+    expect(queries).toHaveLength(1);
   });
 });

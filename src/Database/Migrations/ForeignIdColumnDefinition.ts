@@ -27,10 +27,16 @@ export class ForeignIdColumnDefinition extends ColumnDefinition implements IFore
    */
   public foreignKey?: ForeignKeyDefinition;
 
-  constructor(name: string) {
-    super(name, 'bigInteger');
+  constructor(name: string, type: string = 'bigInteger', options: { unsigned?: boolean; length?: number } = {}) {
+    super(name, type);
 
-    this.isUnsigned = true;
+    const { unsigned = true, length } = options;
+
+    this.isUnsigned = unsigned;
+
+    if (length !== undefined) {
+      this.length = length;
+    }
   }
 
   /**

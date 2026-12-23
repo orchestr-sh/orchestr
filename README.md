@@ -1055,22 +1055,50 @@ export default class extends Migration {
 ```typescript
 table.id()                          // Auto-incrementing big integer primary key
 table.increments('id')              // Auto-incrementing integer primary key
+table.tinyIncrements('id')          // 1-byte counter
+table.smallIncrements('id')         // 2-byte counter
+table.mediumIncrements('id')        // 3-byte counter (MySQL MEDIUMINT)
 table.bigIncrements('id')           // Auto-incrementing big integer primary key
+table.char('code', 8)               // CHAR
 table.string('name', 255)           // VARCHAR
+table.tinyText('note')              // TINYTEXT / text
 table.text('bio')                   // TEXT
+table.mediumText('body')            // MEDIUMTEXT
+table.longText('payload')           // LONGTEXT
 table.integer('votes')              // INTEGER
+table.mediumInteger('mid')          // MEDIUMINT (MySQL) / INTEGER
 table.bigInteger('amount')          // BIGINT
+table.unsignedInteger('n')          // Unsigned integer family:
+table.unsignedTinyInteger('n')      //   tiny / small / medium / big variants
 table.unsignedBigInteger('user_id') // UNSIGNED BIGINT
 table.decimal('price', 8, 2)        // DECIMAL
+table.float('ratio')                // FLOAT
+table.double('wide')                // DOUBLE
 table.boolean('active')             // BOOLEAN
 table.date('birth_date')            // DATE
 table.datetime('published_at')      // DATETIME
+table.dateTimeTz('closed_at')       // DATETIME with time zone
+table.time('opens_at')              // TIME
+table.timeTz('closes_at')           // TIME with time zone
 table.timestamp('created_at')       // TIMESTAMP
+table.timestampTz('seen_at')        // TIMESTAMP with time zone
 table.timestamps()                  // created_at & updated_at
+table.timestampsTz()                // the same pair, timezone-carrying
+table.nullableTimestamps()          // alias of timestamps()
+table.year('founded')               // YEAR (MySQL) / integer
 table.json('metadata')              // JSON
+table.jsonb('config')               // JSONB (PostgreSQL)
+table.binary('blob')                // BLOB / BYTEA
 table.uuid('identifier')            // UUID
 table.ulid('sort_key')              // CHAR(26) / VARCHAR(26)
+table.ipAddress('visitor')          // VARCHAR(45) / inet
+table.macAddress('device')          // VARCHAR(17) / macaddr
+table.set('flags', ['a', 'b'])      // MySQL SET (other drivers refuse)
 table.enum('status', ['draft', 'published'])
+table.geometry('point', 'point', 4326) // spatial column with subtype + SRID
+table.geography('area')             // geography, defaulting to WGS 84
+table.computed('size', 'w * h')     // refuse-with-advice; use virtualAs/storedAs
+table.rawColumn('rank', 'INTEGER GENERATED ALWAYS AS (votes * 2) STORED')
 ```
 
 ### Column Modifiers
@@ -1080,13 +1108,30 @@ table.string('email').nullable()
 table.string('email').unique()
 table.string('email').default('guest@example.com')
 table.integer('votes').unsigned()
+table.integer('votes').autoIncrement()
 table.string('email').index()
+table.text('body').fullText()                 // full-text key over the column
+table.geometry('point').spatialIndex()        // spatial key over the column
 table.integer('votes').default(0)
 table.timestamp('created_at').default(raw('CURRENT_TIMESTAMP'))
+table.string('name').comment('display name')  // MySQL inline, Postgres COMMENT ON COLUMN
+table.string('code').charset('utf8mb4')       // MySQL column character set
+table.string('tag').collation('RTRIM')        // SQLite/MySQL/Postgres collation
+table.string('handle').invisible()            // MySQL invisible column
+table.integer('total').storedAs('price * qty')   // generated, persisted
+table.string('slug').virtualAs('lower(name)')    // generated, computed on read
+table.integer('counter').generatedAs('START WITH 100', true) // Postgres identity
+table.string('city').after('country')         // MySQL column placement
+table.string('first').first()                 // MySQL place first
 ```
 
 Default values are escaped by the grammar, so a value containing a quote is safe.
 Raw SQL is only emitted when it is explicitly wrapped: `raw('CURRENT_TIMESTAMP')`.
+Each grammar applies its modifiers in its own documented order (MySQL:
+`CHARACTER SET`/`COLLATE`/`AS (...)`/`NULL`/`DEFAULT`/`INVISIBLE`/counter/
+`COMMENT`/`AFTER`; PostgreSQL: `COLLATE`/`NULL`/`DEFAULT`/generated/identity;
+SQLite: `NULL`/`DEFAULT`/`COLLATE`/generated/counter), and modifiers a dialect
+does not speak compile away instead of emitting invalid SQL.
 
 ### Foreign Keys
 
@@ -1094,8 +1139,15 @@ Raw SQL is only emitted when it is explicitly wrapped: `raw('CURRENT_TIMESTAMP')
 // Declare the column and its constraint in one step.
 table.foreignId('user_id').constrained().cascadeOnDelete();
 
-// Or point it at a model: creates `user_id` referencing `users.id`.
+// Identifier-keyed parents get matching columns.
+table.foreignUuid('author_id').constrained('users', 'id');
+table.foreignUlid('token_id').constrained('tokens', 'ulid');
+
+// Or point it at a model: creates `user_id` referencing `users.id`,
+// picking uuid/ulid columns from the model's key type.
 table.foreignIdFor(User);
+table.foreignUuidFor(Document);
+table.foreignUlidFor(Token);
 
 // The long form still works.
 table.bigInteger('user_id').unsigned();
@@ -1105,8 +1157,11 @@ table.foreign('user_id').references('id').on('users').onDelete('cascade');
 ### Polymorphic Columns
 
 ```typescript
-table.morphs('commentable');        // commentable_type + commentable_id
+table.morphs('commentable');        // commentable_type + commentable_id + index
 table.nullableMorphs('authorable'); // the same pair, nullable
+table.numericMorphs('owner');       // explicit key families:
+table.uuidMorphs('subject');        //   numeric (bigInteger), uuid, ulid
+table.nullableUlidMorphs('actor');  //   plus nullable variants of each
 ```
 
 ### Modifying and Dropping Things
@@ -1118,17 +1173,36 @@ await schema.table('users', (table) => {
   table.dropColumn('tmp');
   table.dropIndex(['name']);                     // or dropIndex('users_name_index')
   table.dropUnique(['email']);
+  table.dropFullText(['body']);
+  table.dropSpatialIndex(['point']);
   table.dropForeign(['user_id']);
+  table.dropConstrainedForeignId('user_id');     // constraint first, then column
+  table.dropConstrainedForeignIdFor(User);
   table.dropPrimary();
   table.renameIndex('users_name_index', 'users_handle_index');
   table.dropTimestamps();
+  table.dropTimestampsTz();
   table.dropSoftDeletes();
+  table.dropSoftDeletesTz();
+  table.dropRememberToken();
+  table.dropMorphs('commentable');               // the pair and its index
+});
+
+// Table operations also live on the blueprint.
+await schema.create('scratch', (table) => {
+  table.id();
+  table.temporary();          // CREATE TEMPORARY TABLE
+  table.charset('utf8mb4');   // MySQL table options
+  table.engine('InnoDB');
 });
 ```
 
 `change()` compiles wherever the driver supports redefining a column in place
-(PostgreSQL). Elsewhere it fails with a clear error rather than emitting SQL the
-driver would reject, as do dropping a primary key or a foreign key on SQLite.
+(PostgreSQL and MySQL). Elsewhere it fails with a clear error rather than
+emitting SQL the driver would reject, as do dropping a primary key or a foreign
+key on SQLite. Every blueprint also answers `toSql(grammar)` with the exact
+statements `build()` will run, and `getState()` with a snapshot of the columns,
+commands, keys and flags behind them.
 
 ### Switching Foreign Keys Off
 
@@ -4437,6 +4511,8 @@ schema.disableForeignKeyConstraints() // Switch constraint checking off
 schema.enableForeignKeyConstraints()  // ...and back on
 schema.withoutForeignKeyConstraints(callback) // Run a callback with them off
 schema.ensureVectorExtensionExists(schema)    // Install pgvector (PostgreSQL only)
+schema.getPrefix()                            // The configured table prefix
+schema.getGrammar()                           // The resolved schema grammar
 ```
 
 ### Blueprint Column Types
@@ -4444,36 +4520,68 @@ schema.ensureVectorExtensionExists(schema)    // Install pgvector (PostgreSQL on
 ```typescript
 table.id()                          // Auto-increment big integer
 table.increments(column)            // Auto-increment integer
+table.tinyIncrements(column)        // Auto-increment tiny integer
+table.smallIncrements(column)       // Auto-increment small integer
+table.mediumIncrements(column)      // Auto-increment medium integer
 table.bigIncrements(column)         // Auto-increment big integer
+table.char(column, length)          // CHAR
 table.string(column, length)        // VARCHAR
+table.tinyText(column)              // TINYTEXT / text
 table.text(column)                  // TEXT
 table.mediumText(column)            // MEDIUMTEXT
 table.longText(column)              // LONGTEXT
 table.integer(column)               // INTEGER
+table.mediumInteger(column)         // MEDIUMINT (MySQL) / INTEGER
 table.bigInteger(column)            // BIGINT
 table.smallInteger(column)          // SMALLINT
 table.tinyInteger(column)           // TINYINT
+table.unsignedInteger(column)       // unsigned integer family (tiny/small/medium/big)
 table.decimal(column, precision, scale)
 table.float(column, precision, scale)
 table.double(column, precision, scale)
 table.boolean(column)               // BOOLEAN
 table.date(column)                  // DATE
 table.datetime(column, precision)   // DATETIME
+table.dateTimeTz(column, precision) // DATETIME with time zone
+table.time(column, precision)       // TIME
+table.timeTz(column, precision)     // TIME with time zone
 table.timestamp(column, precision)  // TIMESTAMP
+table.timestampTz(column, precision) // TIMESTAMP with time zone
+table.year(column)                  // YEAR (MySQL) / integer
 table.timestamps(precision)         // created_at & updated_at
+table.timestampsTz(precision)       // the same pair, timezone-carrying
+table.nullableTimestamps(precision) // alias of timestamps()
+table.nullableTimestampsTz()        // alias of timestampsTz()
 table.json(column)                  // JSON
 table.jsonb(column)                 // JSONB
 table.uuid(column)                  // UUID
 table.enum(column, values)          // ENUM
+table.set(column, values)           // MySQL SET (other drivers refuse)
 table.binary(column)                // BINARY
+table.ipAddress(column)             // VARCHAR(45) / inet
+table.macAddress(column)            // VARCHAR(17) / macaddr
+table.geometry(column, subtype, srid) // spatial geometry column
+table.geography(column, subtype, srid) // spatial geography column
+table.computed(column, expression)  // refuses with the virtualAs/storedAs advice
+table.rawColumn(column, definition) // verbatim definition fragment
 table.rememberToken()               // remember_token VARCHAR(100)
 table.softDeletes(column)           // deleted_at timestamp
+table.softDeletesTz(column)         // deleted_at timestamp with time zone
+table.softDeletesDatetime(column)   // deleted_at datetime
 table.ulid(column)                  // 26 character identifier
 table.vector(column, dimensions)    // VECTOR column (pgvector / MariaDB)
 table.foreignId(column)             // unsigned big integer, for constrained()
+table.foreignUuid(column)           // uuid foreign key column
+table.foreignUlid(column, length)   // 26 character foreign key column
 table.foreignIdFor(model, column)   // foreign key column derived from a model
-table.morphs(name)                  // <name>_type + <name>_id
+table.foreignUuidFor(model, column) // the same, uuid keyed
+table.foreignUlidFor(model, column) // the same, ulid keyed
+table.morphs(name)                  // <name>_type + <name>_id + index
 table.nullableMorphs(name)          // the pair, nullable
+table.numericMorphs(name)           // explicit identifier families:
+table.uuidMorphs(name)              //   numeric, uuid and ulid pairs
+table.ulidMorphs(name)              //   each with their covering index
+table.nullableNumericMorphs(name)   // ...and the nullable variants
 ```
 
 ### Blueprint Key and Change Methods
@@ -4481,20 +4589,46 @@ table.nullableMorphs(name)          // the pair, nullable
 ```typescript
 table.index(columns, indexName)     // Add an index
 table.unique(columns, indexName)    // Add a unique index
+table.fullText(columns, indexName)  // Add a full-text index (MySQL/PostgreSQL)
+table.spatialIndex(columns, name)   // Add a spatial index (MySQL/PostgreSQL)
+table.rawIndex(expression, name)    // Add an index over a raw expression
 table.vectorIndex(column, indexName) // Add a cosine vector index
 table.primary(columns)              // Add a composite primary key
 table.foreign(columns, name)        // Add a foreign key constraint
+table.create()                      // Mark the blueprint as a table creation
+table.temporary()                   // CREATE TEMPORARY TABLE
+table.charset(charset)              // MySQL table character set
+table.collation(collation)          // MySQL table collation
+table.engine(engine)                // MySQL table storage engine
+table.after(column, callback)       // Add the callback's columns after a column
+table.drop()                        // Drop the table
+table.dropIfExists()                // Drop the table if it exists
+table.rename(to)                    // Rename the table
 table.dropColumn(column)            // Drop column(s)
 table.dropTimestamps(column)        // Drop created_at / updated_at
+table.dropTimestampsTz()            // Drop the timezone-carrying pair
 table.dropSoftDeletes(column)       // Drop deleted_at
+table.dropSoftDeletesTz(column)     // Drop the timezone-carrying column
+table.dropRememberToken()           // Drop remember_token
+table.dropMorphs(name)              // Drop the pair and its index
 table.dropIndex(columns)            // Drop an index by name or columns
 table.dropUnique(columns)           // Drop a unique index
+table.dropFullText(columns)         // Drop a full-text index
+table.dropSpatialIndex(columns)     // Drop a spatial index
 table.dropVectorIndex(columns)      // Drop a vector index
 table.dropForeign(columns)          // Drop a foreign key
+table.dropConstrainedForeignId(column) // Drop the constraint, then the column
+table.dropConstrainedForeignIdFor(model, column) // ...named after a model
 table.dropPrimary()                 // Drop the primary key
 table.renameIndex(from, to)         // Rename an index
 table.renameColumn(from, to)        // Rename a column
 table.change(column)                // Redefine existing column(s)
+table.getColumns()                  // Columns the blueprint adds
+table.getCommands()                 // Commands the blueprint carries
+table.getState()                    // Deterministic snapshot of both
+table.getPrefix()                   // The configured table prefix
+table.toSql(grammar)                // The statements build() will run
+table.build(grammar, connection)    // Execute them
 ```
 
 ### Relationship Methods

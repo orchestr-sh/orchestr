@@ -838,7 +838,7 @@ export type {
   ModelIdentifier,
 } from './Database/Contracts/Schema';
 export type { SchemaConnection } from './Database/Migrations/Grammars';
-export type { BlueprintCommand, IndexDefinition } from './Database/Migrations/Blueprint';
+export type { BlueprintCommand, BlueprintState, IndexDefinition } from './Database/Migrations/Blueprint';
 export type { DatabaseManagerConfig, DatabaseConnectionConfig } from './Database/DatabaseManager';
 
 // Console Types
