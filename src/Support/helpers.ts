@@ -29,6 +29,7 @@ import { Env } from '@/Foundation/Env/Env';
 import { defaultFactory } from '@/Http/Client/Factory';
 import { Arr } from '@/Support/Arr';
 import { Collection, collect as createCollection } from '@/Support/Collection';
+import { Once } from '@/Support/Once';
 import { Str } from '@/Support/Str';
 import { defaultTranslator } from '@/Translation/Translator';
 
@@ -687,6 +688,35 @@ export function tap<T>(value: T, callback?: (value: T) => unknown): T {
 
   return value;
 }
+
+/**
+ * Execute the given callback at most once and keep returning its result.
+ * Laravel: once($callback)
+ *
+ * The global `Once` instance is keyed by callback identity, so pass a stable
+ * closure - or an explicit key - when the surrounding code rebuilds the callback
+ * on every attempt:
+ *
+ * ```typescript
+ * const load = () => heavy();
+ *
+ * once(load); // runs
+ * once(load); // the cached result
+ * once(() => heavy(), 'report'); // keyed slot
+ * ```
+ */
+export function once<T>(callback: () => T, key?: unknown): T {
+  return Once.instance<T>().value(callback, key ?? callback);
+}
+
+/**
+ * Wrap an object of attributes in a Fluent instance.
+ * Laravel: fluent($value)
+ *
+ * Re-export of the fluent factory, so all global helpers live in one place; the
+ * implementation stays in Support/Fluent (DRY).
+ */
+export { fluent } from '@/Support/Fluent';
 
 /**
  * Create a safe accessor for nullable values. When a callback is given it

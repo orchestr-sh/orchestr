@@ -63,6 +63,10 @@ export type Destination = (req: Request, res: Response) => void | Promise<void>;
  * Pipeline - the single HTTP middleware loop shared by the Kernel's global
  * stack and the Router's route stack
  * Illuminate\Pipeline\Pipeline
+ *
+ * This is the request/transport-shaped pipeline, kept at this path for
+ * compatibility: the container-agnostic, generic pipeline the ticket
+ * `Illuminate\Pipeline\Pipeline` maps onto lives in `@/Support/Pipeline`.
  */
 export class Pipeline {
   private readonly req: Request;
