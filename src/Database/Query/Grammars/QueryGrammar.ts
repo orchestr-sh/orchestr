@@ -29,6 +29,7 @@ export interface QueryState {
   limit?: number;
   offset?: number;
   returning?: string[];
+  lock?: 'update' | 'share' | null;
 }
 
 /**
@@ -189,6 +190,12 @@ export abstract class QueryGrammar {
       sql += ` ${offset}`;
     }
 
+    const lock = this.compileLock(query);
+
+    if (lock) {
+      sql += ` ${lock}`;
+    }
+
     return sql;
   }
 
@@ -302,6 +309,17 @@ export abstract class QueryGrammar {
    */
   compileOffset(query: QueryState): string {
     return query.offset === undefined ? '' : `OFFSET ${this.integer(query.offset, 'offset')}`;
+  }
+
+  /**
+   * Compile the row-lock clause. The base grammar reads rows without locking
+   * them: a dialect has to say what its lock statements look like, so a driver
+   * that was never taught them - SQLite included, which locks whole
+   * transactions rather than rows - silently selects nothing extra.
+   * Laravel: Query/Grammars/Grammar::compileLock()
+   */
+  compileLock(query: QueryState): string {
+    return '';
   }
 
   /**

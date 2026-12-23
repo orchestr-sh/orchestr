@@ -161,6 +161,8 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   protected _limit?: number;
   protected _offset?: number;
   protected _returning?: string[];
+  protected _lock?: 'update' | 'share';
+  protected _useWritePdo: boolean = false;
   protected _bindings: Record<BindingClause, any[]> = { select: [], join: [], where: [], having: [], order: [] };
 
   constructor(
@@ -586,6 +588,80 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
     const offset = (Math.max(page, 1) - 1) * perPage;
 
     return this.offset(offset).limit(perPage);
+  }
+
+  /**
+   * Constrain the query to the next page of results after a given ID
+   *
+   * Keyset paging: the window moves by the last id seen rather than by a row
+   * offset, so rows inserted below the cursor while the walk runs can never
+   * shift the next page out from under it.
+   * Laravel: Builder::forPageAfterId()
+   */
+  forPageAfterId(perPage: number = 15, lastId: any = null, column: string = 'id'): this {
+    this._orders = this.removeExistingOrdersFor(column);
+
+    if (lastId !== null && lastId !== undefined) {
+      this.where(column, '>', lastId);
+    }
+
+    return this.orderBy(column, 'asc').limit(perPage);
+  }
+
+  /**
+   * Constrain the query to the previous page of results before a given ID
+   * Laravel: Builder::forPageBeforeId()
+   */
+  forPageBeforeId(perPage: number = 15, lastId: any = null, column: string = 'id'): this {
+    this._orders = this.removeExistingOrdersFor(column);
+
+    if (lastId !== null && lastId !== undefined) {
+      this.where(column, '<', lastId);
+    }
+
+    return this.orderBy(column, 'desc').limit(perPage);
+  }
+
+  /**
+   * Orders that do not name the paging column: a competing order on that very
+   * column would decide the page boundary twice, so it has to go. A qualified
+   * spelling of the same column (`users.id` and `id`) is the same order too.
+   */
+  protected removeExistingOrdersFor(column: string): OrderByClause[] {
+    return this._orders.filter(
+      (order) => typeof order.column !== 'string' || (order.column !== column && !order.column.endsWith(`.${column}`))
+    );
+  }
+
+  /**
+   * Lock the selected rows for an update statement
+   * Laravel: Builder::lockForUpdate()
+   */
+  lockForUpdate(): this {
+    this._lock = 'update';
+    return this;
+  }
+
+  /**
+   * Share-lock the selected rows
+   * Laravel: Builder::sharedLock()
+   */
+  sharedLock(): this {
+    this._lock = 'share';
+    return this;
+  }
+
+  /**
+   * Run this statement against the write connection
+   *
+   * Orchestr connections have one handle per configuration, so the flag rides
+   * along with the state for resolvers that do split read and write handles;
+   * it never changes the compiled statement.
+   * Laravel: Builder::useWritePdo()
+   */
+  useWritePdo(): this {
+    this._useWritePdo = true;
+    return this;
   }
 
   /**
@@ -1102,6 +1178,7 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
       limit: this._limit,
       offset: this._offset,
       returning: this._returning,
+      lock: this._lock,
     };
   }
 
@@ -1363,6 +1440,8 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
     cloned._limit = this._limit;
     cloned._offset = this._offset;
     cloned._returning = this._returning ? [...this._returning] : undefined;
+    cloned._lock = this._lock;
+    cloned._useWritePdo = this._useWritePdo;
     cloned._bindings = this.getRawBindings();
   }
 }

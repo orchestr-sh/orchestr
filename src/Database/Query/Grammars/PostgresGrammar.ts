@@ -54,4 +54,13 @@ export class PostgresGrammar extends QueryGrammar {
 
     return `${this.compileInsert(query, [record])} RETURNING ${this.wrap(column)}`;
   }
+
+  /**
+   * PostgreSQL row locks: `FOR UPDATE` blocks other writers, `FOR SHARE` lets
+   * readers and shared lockers coexist.
+   * Laravel: PostgresGrammar::compileLock()
+   */
+  compileLock(query: QueryState): string {
+    return query.lock === 'update' ? 'FOR UPDATE' : query.lock === 'share' ? 'FOR SHARE' : '';
+  }
 }

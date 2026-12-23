@@ -10,7 +10,7 @@
  * capability flag rather than emitting SQL an older MySQL would reject.
  */
 
-import { QueryGrammar } from './QueryGrammar';
+import { QueryGrammar, type QueryState } from './QueryGrammar';
 
 /**
  * Quote a MySQL string literal.
@@ -86,5 +86,14 @@ export class MySqlGrammar extends QueryGrammar {
     }
 
     return sql.length;
+  }
+
+  /**
+   * InnoDB row locks: `FOR UPDATE` for writers, `LOCK IN SHARE MODE` for
+   * readers that want the row to stay put.
+   * Laravel: MySqlGrammar::compileLock()
+   */
+  compileLock(query: QueryState): string {
+    return query.lock === 'update' ? 'FOR UPDATE' : query.lock === 'share' ? 'LOCK IN SHARE MODE' : '';
   }
 }
