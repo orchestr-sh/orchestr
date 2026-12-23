@@ -333,6 +333,17 @@ const raced = await User.createOrFirst({ email: 'ada@example.com' }, { name: 'Ad
 const built = await User.firstOrNew({ email: 'ada@example.com' }, { name: 'Ada' }); // unsaved
 const missing = await User.findOrNew(42); // carries the key it looked for
 await User.updateOrCreate({ email: 'ada@example.com' }, { name: 'Augusta' });
+await User.incrementOrCreate({ key: 'daily' }, 'count', 1, 5); // seed the default, or count on
+await User.forceCreate({ email: 'ada@example.com', is_admin: true }); // past the fillable list
+await User.createQuietly({ email: 'ada@example.com' }); // written, nobody notified
+await User.forceCreateQuietly({ email: 'grace@example.com', is_admin: true });
+
+// Bulk writes, one statement each
+await User.upsert([{ email: 'ada@example.com', name: 'Ada' }], 'email'); // conflict rule + timestamps
+await User.query().updateOrInsert({ email: 'ada@example.com' }, { name: 'Ada' });
+await User.query().incrementEach({ votes: 2, views: 5 }); // several columns, atomically
+await User.query().decrementEach({ votes: 1 });
+await User.query().touch(); // stamp every matching row's clock
 
 // One row, loudly
 const only = await User.sole(); // throws if the query is not exactly one row
@@ -361,10 +372,17 @@ await Post.query().chunkById(500, async (posts) => handle(posts)); // keyset pag
 // Instance writes
 await user.increment('votes', 2); // UPDATE ... SET votes = votes + 2, memory follows
 await user.decrement('votes');
+await user.incrementEach({ votes: 2, views: 5 }); // several columns, one statement
+await user.decrementEach({ votes: 1 });
+await user.update({ name: 'Augusta' }); // fill, then save
 await user.touch(); // updated_at only, no other column
 const copy = user.replicate(['email']); // unsaved copy, minus the key and what you exclude
 await user.push(); // the model and every relation loaded onto it
 await user.saveOrFail(); // in a transaction; a cancelled event throws
+await user.updateOrFail({ name: 'Augusta' }); // ...same, on the fill-and-save path
+await user.deleteOrFail(); // ...and on the way out
+await savedElsewhere.saveOrIgnore({}, ['email']); // a unique conflict answers false
+await Note.forceDestroy(noteId); // hard-deletes even trashed rows, keyed
 
 // Comparing and reloading
 user.is(other); // same class, same key - not the same object
@@ -375,8 +393,27 @@ await user.refreshForUpdate(); // ...reading through a FOR UPDATE lock (dialect 
 // Quiet, briefly
 await user.withoutTimestamps(async () => user.save()); // the row's clock does not move
 await user.withoutEvents(async () => user.save()); // observers and listeners hear nothing
+await user.saveQuietly(); // ...the write-and-stay-silent forms of each operation
+await user.updateQuietly({ name: 'Augusta' });
+await user.deleteQuietly();
+await user.pushQuietly(); // the model and its loaded relations, all silent
+const alsoQuiet = await user.replicateQuietly(['email']);
 await user.unguard((model) => model.fill({ id: 7 })); // mass assignment protection off
 user.reguard();
+user.forceFill({ id: 7 }); // ...once, without the window
+await Ensemble.withoutEvents(async () => seedRows()); // no model fires an event inside
+await Team.withoutTouching(async () => member.save()); // the owner's clock stays put
+await Team.withoutTouchingOn([Team, Department], run); // ...for several classes at once
+Team.isIgnoringTouch(); // whether that class's touches are switched off right now
+await User.query().withSavepointIfNeeded(async () => riskyWrite()); // a savepoint inside an open transaction
+
+// Naming, keys, and where the rows live
+user.getKeyName(); // 'id' - and user.setKeyName('uuid') changes it for the instance
+user.getQualifiedKeyName(); // 'users.id' - table and key in one name
+user.getConnectionName(); // which connection, by name (setConnection('reporting') moves it)
+user.setTable('users_2026'); // this instance reads and writes the named table
+user.setIncrementing(false); // the caller names the row, not the sequence
+user.setPerPage(25); // ...and how many rows a page of its queries takes
 
 // Strictness: mistakes instead of surprises
 user.preventLazyLoading(); // reading an unloaded relation is an error
@@ -393,7 +430,11 @@ user.wasChanged('name'); // ...and whether a column was one of them
 user.isClean(); // nothing waiting to be written
 ```
 
-`increment()` and `decrement()` hand the arithmetic to the database (`votes = votes + ?`), so two processes adding to the same column add up rather than overwrite; the model mirrors the amount it asked for, and only the columns that were written stop being dirty. `firstOrCreate`, `createOrFirst` and `updateOrCreate` all run through one find-or-write path, so the search and the merged attributes are built the same way in each case.
+`increment()` and `decrement()` hand the arithmetic to the database (`votes = votes + ?`), so two processes adding to the same column add up rather than overwrite; the model mirrors the amount it asked for, and only the columns that were written stop being dirty. `incrementEach()` and `decrementEach()` move several columns in that one statement - and the builder versions (`User.query().incrementEach(...)`) do the same for every matching row, stamping `updated_at` the way a save would. `firstOrCreate`, `createOrFirst`, `updateOrCreate`, and `incrementOrCreate` all run through the builder's find-or-write family, so the search and the merged attributes are built the same way in each case; a `createOrFirst` insert rides a savepoint when a transaction is already open, so a row refused by the unique index rolls back its own statement and the re-read answers with whoever won.
+
+`upsert()` writes a batch in one statement: the unique columns decide which rows conflict, `created_at` and `updated_at` are woven into the rows going in, and only the columns in the update list refresh on conflict - so an existing row's creation stamp survives while its clock moves. The affected count the driver reports is the return value. `saveOrIgnore()` is the single-row sibling: a unique conflict comes back as `false` instead of an exception, the model stays unsaved, and the `created`/`saved` events never fire for a row that never landed.
+
+Quiet variants (`saveQuietly`, `updateQuietly`, `deleteQuietly`, `pushQuietly`, `replicateQuietly`, `createQuietly`, `forceCreateQuietly`) suppress only model events - observers and listeners hear nothing, database failures still throw - and the `...OrFail` pair runs its write inside a transaction, so a cancelled lifecycle event unwinds the whole attempt. `withoutTouching()` and `withoutTouchingOn()` keep chaperoned owner rows out of a write's blast radius for the length of a callback, and `isIgnoringTouch()` answers whether a class is currently switched off.
 
 `refresh()` re-reads the row - with the global scopes off, since the row is addressed by its key, not by a listing - and then re-runs the eager load for every relation the model already carries, so the children move with the parent; pivot rows are not relations a model can re-query and stay put. `refreshForUpdate()` does the same through a locked read; dialects without row locks (SQLite) compile the lock away. On the bulk side, `lazy`/`lazyById`/`cursor` hand back `LazyCollection`s that fetch only as the consumer pulls - a page per pull, or one streamed statement for `cursor` - and `chunkById` moves its window by the last key seen, so rows written while the walk runs can never shift a page out from under it.
 
@@ -4124,30 +4165,52 @@ User.create(data)         // Create and save
 User.firstOrCreate(attrs, values)   // First match, or write the merge
 User.createOrFirst(attrs, values)   // Write first, read the row the index refused
 User.updateOrCreate(attrs, values)  // First match (updated) or create
+User.incrementOrCreate(attrs, column, default, step, extra) // Count on, or start the count
 User.firstOrNew(attrs, values)      // First match, or an unsaved instance
+User.createQuietly(attrs)           // Create with no events anywhere
+User.forceCreate(attrs)             // Create past the fillable list
+User.forceCreateQuietly(attrs)      // ...and silent
+User.upsert(rows, uniqueBy, update) // One conflict statement, timestamps woven in
 User.firstWhere(column, operator, value)
 User.sole()               // Exactly one row, or an exception
 User.value('name')        // One column off the first row
 User.valueOrFail('name')  // ...or the exception, when there is no row
 User.pluck('email')       // One column off every row (optionally keyed)
 User.destroy(ids)         // Delete each keyed model, events and all
+User.forceDestroy(ids)    // ...and hard, even for trashed rows of soft-deleting models
 User.truncate()           // Empty the table
 User.onWriteConnection()  // Begin querying flagged for the write handle
+User.withoutEvents(async () => …)   // No model fires a lifecycle event inside
+User.withoutTouching(async () => …) // This class's owner rows are never touched inside
+User.withoutTouchingOn([User, Team], async () => …) // ...for several classes
+User.isIgnoringTouch()    // Whether touches are switched off for the class right now
 
 // Instance methods
 user.setAttribute(k, v)   // Mutate a tracked attribute (fill({...}) for many)
 user.save()               // Save changes
 user.saveOrFail()         // Save inside a transaction, throw if it was refused
+user.saveQuietly()        // Save with nobody notified
+user.saveOrIgnore()       // A unique conflict answers false instead of throwing
+user.update({ name })     // Fill, then save
+user.updateOrFail({ name })  // ...inside a transaction
+user.updateQuietly({ name }) // ...and silent
 user.delete()             // Delete record
+user.deleteOrFail()       // Delete inside a transaction, throw if it was refused
+user.deleteQuietly()      // Delete with nobody notified
+user.pushQuietly()        // ...and the same for the model-plus-relations write
+user.replicateQuietly()   // An unsaved copy, no events
 user.refresh()            // Reload this instance and its loaded relations
 user.refreshForUpdate()   // ...while locking the row (FOR UPDATE, per dialect)
 user.fresh()              // What the table holds now, as its own instance
 user.increment('votes', 2)// The row does the arithmetic; memory follows
 user.decrement('votes')   // ...and back down again
+user.incrementEach({ votes: 2, views: 5 }) // Several columns, one atomic statement
+user.decrementEach({ votes: 1 })           // ...and down together
 user.touch()              // Stamp updated_at, and nothing else
 user.replicate(['email']) // An unsaved copy minus the key and the named columns
 user.push()               // Save the model and every loaded relation
 user.is(other)            // Same class, same key
+user.forceFill({ id: 7 }) // Fill past the guarded lists, once
 user.withoutTimestamps(async () => user.save())  // Leave the clock alone
 user.withoutEvents(async () => user.save())      // Nobody is notified
 user.unguard((model) => model.fill({ id: 7 }))   // Mass assignment off, briefly
@@ -4155,6 +4218,13 @@ user.preventLazyLoading() // Reading an unloaded relation becomes an error
 user.shouldBeStrict()     // ...and reporting silently dropped attributes
 user.qualifyColumn('id')  // 'users.id' - qualified names pass through
 user.qualifyColumns(['id', 'posts.user_id'])
+user.getQualifiedKeyName()// 'users.id' - the key with its table in front
+user.setKeyName('uuid')   // Name this instance's key column
+user.setTable('users_2026')// ...and the table it reads and writes
+user.setConnection('reporting') // ...and the connection it resolves through
+user.getConnectionName()  // Which one that is, by name
+user.setIncrementing(false) // The caller names rows; the sequence does not
+user.setPerPage(25)       // Default page size for this model's queries
 
 // Serialization
 user.makeHidden(['token'])// Out of toObject()/toJSON()
@@ -4253,7 +4323,22 @@ user.toObject()           // Convert to plain object
 .cursor()                              // One statement, rows hydrated as pulled
 .increment(column, amount, extra)      // The row does the arithmetic
 .decrement(column, amount, extra)
+.incrementEach({ votes: 2, views: 5 }, extra) // Several columns, one statement
+.decrementEach({ votes: 1 }, extra)    // ...and down together
+.upsert(rows, uniqueBy, update)        // One conflict statement, timestamps woven in
+.updateOrInsert(attrs, values)         // Write the described row, or refresh the matches
+.createQuietly(attrs)                  // Create through this builder, no events fired
+.forceCreate(attrs)                    // Create past the fillable lists
+.forceCreateQuietly(attrs)             // ...and silent
+.firstOrCreate(attrs, values)          // The find-or-write family, on this query
+.firstOrNew(attrs, values)             // ...built, but left unsaved
+.createOrFirst(attrs, values)          // Write first, read back on a conflict
+.updateOrCreate(attrs, values)         // First match (updated) or create
+.incrementOrCreate(attrs, column, default, step, extra) // Count on the match or seed it
+.touch(column)                         // Stamp every matching row's clock
 .destroy(keys)                         // Delete each keyed model, events and all
+.forceDestroy(keys)                    // ...and hard, trashed rows included
+.withSavepointIfNeeded(async () => …)  // Run in a savepoint when a transaction is open
 .truncate()                            // Empty the table
 .toSql()                  // Compiled statement, with bindings separate
 .toRawSql()               // Same statement with bindings interpolated in, for debugging only

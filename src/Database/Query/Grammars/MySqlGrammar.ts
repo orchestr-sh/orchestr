@@ -10,7 +10,7 @@
  * capability flag rather than emitting SQL an older MySQL would reject.
  */
 
-import { QueryGrammar, type QueryState } from './QueryGrammar';
+import { QueryGrammar, type QueryState, type UpsertEntry } from './QueryGrammar';
 
 /**
  * Quote a MySQL string literal.
@@ -95,5 +95,35 @@ export class MySqlGrammar extends QueryGrammar {
    */
   compileLock(query: QueryState): string {
     return query.lock === 'update' ? 'FOR UPDATE' : query.lock === 'share' ? 'LOCK IN SHARE MODE' : '';
+  }
+
+  /**
+   * MySQL skips conflicting rows with `INSERT IGNORE`; the keyword sits inside
+   * the statement rather than behind an `ON CONFLICT` clause.
+   * Laravel: MySqlGrammar::compileInsertOrIgnore()
+   */
+  compileInsertOrIgnore(query: QueryState, records: Record<string, any>[]): string {
+    return this.compileInsert(query, records).replace('INSERT INTO', 'INSERT IGNORE INTO');
+  }
+
+  /**
+   * Upserts ride `ON DUPLICATE KEY UPDATE`, which decides the conflict from
+   * any unique index - the `uniqueBy` columns are MySQL's to pick, so the
+   * caller's list is not carried into the statement. The new values come from
+   * `VALUES(column)`, the row the insert tried to write. An insert-or-ignore
+   * that reports which rows it skipped would need `RETURNING`, which MySQL
+   * does not have, so that method keeps the base refusal.
+   * Laravel: MySqlGrammar::compileUpsert()
+   */
+  compileUpsert(query: QueryState, records: Record<string, any>[], uniqueBy: string[], update: UpsertEntry[]): string {
+    if (update.length === 0) {
+      return this.compileInsert(query, records);
+    }
+
+    const sets = update.map(([column, value]) =>
+      value === undefined ? `${this.wrap(column)} = VALUES(${this.wrap(column)})` : `${this.wrap(column)} = ?`
+    );
+
+    return `${this.compileInsert(query, records)} ON DUPLICATE KEY UPDATE ${sets.join(', ')}`;
   }
 }

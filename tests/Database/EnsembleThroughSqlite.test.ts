@@ -49,7 +49,9 @@ const SCHEMA = `
   CREATE TABLE comments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     post_id INTEGER,
-    body TEXT
+    body TEXT,
+    created_at TEXT,
+    updated_at TEXT
   );
 `;
 

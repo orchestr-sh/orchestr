@@ -58,7 +58,9 @@ const SCHEMA = `
   );
   CREATE TABLE tags (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT
+    name TEXT,
+    created_at TEXT,
+    updated_at TEXT
   );
   CREATE TABLE post_tag (
     post_id INTEGER,
@@ -68,12 +70,16 @@ const SCHEMA = `
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     imageable_id INTEGER,
     imageable_type TEXT,
-    size INTEGER
+    size INTEGER,
+    created_at TEXT,
+    updated_at TEXT
   );
   CREATE TABLE nodes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     parent_id INTEGER,
-    label TEXT
+    label TEXT,
+    created_at TEXT,
+    updated_at TEXT
   );
 `;
 

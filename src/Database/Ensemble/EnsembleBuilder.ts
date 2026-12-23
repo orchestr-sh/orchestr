@@ -5,12 +5,12 @@
  */
 
 import type { OrderByClause, OrderDirection } from '@/Database/Contracts/QueryBuilderInterface';
-import type { QueryGrammar } from '@/Database/Query/Grammars';
+import type { QueryGrammar, UpsertEntry } from '@/Database/Query/Grammars';
 import type { PaginationOptions } from '@/Pagination/AbstractPaginator';
 import type { CursorDirection } from '@/Pagination/Cursor';
 import type { LengthAwareOptions } from '@/Pagination/LengthAwarePaginator';
 import { DatabaseAdapter } from '@/Database/Contracts/DatabaseAdapter';
-import { Builder as QueryBuilder } from '@/Database/Query/Builder';
+import { Builder as QueryBuilder, upsertEntries } from '@/Database/Query/Builder';
 import { Cursor, InvalidCursorException } from '@/Pagination/Cursor';
 import { CursorPaginator } from '@/Pagination/CursorPaginator';
 import { LengthAwarePaginator } from '@/Pagination/LengthAwarePaginator';
@@ -1437,6 +1437,426 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
   }
 
   /**
+   * Create a new model without raising any of its lifecycle events
+   *
+   * The row lands in the table; observers and listeners never hear about it.
+   * A database failure still travels up untouched - quiet means silent, not
+   * forgiving.
+   * Laravel: Eloquent\Builder::createQuietly()
+   */
+  async createQuietly(attributes: Record<string, any> = {}): Promise<T> {
+    const instance = this.newModelInstance(attributes);
+    await (this.model.constructor as typeof Ensemble).withoutEvents(() => instance.save());
+    return instance;
+  }
+
+  /**
+   * Create a new model with mass assignment protection off
+   *
+   * The guarded columns are written just this once; the class keeps its lists.
+   * Anything `withAttributes()` pinned on the builder rides along with the
+   * attributes, the way it does for every row this builder creates.
+   * Laravel: Eloquent\Builder::forceCreate()
+   */
+  async forceCreate(attributes: Record<string, any>): Promise<T> {
+    const instance = this.newModelInstance();
+
+    await instance.unguard(async (model) => {
+      model.fill({ ...this.pendingAttributes, ...attributes });
+      await model.save();
+    });
+
+    return instance;
+  }
+
+  /**
+   * Create with mass assignment off and nobody notified
+   * Laravel: Eloquent\Builder::forceCreateQuietly()
+   */
+  async forceCreateQuietly(attributes: Record<string, any> = {}): Promise<T> {
+    const instance = this.newModelInstance();
+
+    await (this.model.constructor as typeof Ensemble).withoutEvents(async () => {
+      await instance.unguard(async (model) => {
+        model.fill({ ...this.pendingAttributes, ...attributes });
+        await model.save();
+      });
+    });
+
+    return instance;
+  }
+
+  /**
+   * Find the first model matching the attributes or return an unsaved instance
+   *
+   * The search pairs also seed the built model: it comes back carrying what
+   * it was looked for by, plus the values, and the caller decides whether it
+   * is worth writing.
+   * Laravel: Eloquent\Builder::firstOrNew()
+   */
+  async firstOrNew(
+    attributes: Record<string, any> = {},
+    values: Record<string, any> | (() => Record<string, any> | Promise<Record<string, any>>) = {}
+  ): Promise<T> {
+    const existing = await this.matchingWhere(attributes).first();
+
+    return existing ?? this.newModelInstance({ ...attributes, ...(await EnsembleBuilder.resolveValues(values)) });
+  }
+
+  /**
+   * Get the first record matching the attributes, or create it
+   *
+   * A row that is already there comes back untouched. When the search misses,
+   * the write goes through `createOrFirst`, so the unique index - not a read
+   * that ended before somebody else's insert - decides what a race costs.
+   * Laravel: Eloquent\Builder::firstOrCreate()
+   */
+  async firstOrCreate(
+    attributes: Record<string, any> = {},
+    values: Record<string, any> | (() => Record<string, any> | Promise<Record<string, any>>) = {}
+  ): Promise<T> {
+    const existing = await this.matchingWhere(attributes).first();
+
+    if (existing) {
+      return existing;
+    }
+
+    return this.createOrFirst(attributes, values);
+  }
+
+  /**
+   * Create the model, or return the row that beat it to the unique index
+   *
+   * The insert runs first, so the index is what decides whether this process
+   * wrote the row. Only a unique-constraint conflict is turned into a re-read:
+   * every other failure keeps travelling up the stack untouched. Inside a
+   * transaction the write runs in a savepoint, so a refused insert rolls back
+   * its own statement instead of poisoning the transaction around it.
+   * Laravel: Eloquent\Builder::createOrFirst()
+   */
+  async createOrFirst(
+    attributes: Record<string, any> = {},
+    values: Record<string, any> | (() => Record<string, any> | Promise<Record<string, any>>) = {}
+  ): Promise<T> {
+    const merged = { ...attributes, ...(await EnsembleBuilder.resolveValues(values)) };
+
+    try {
+      return await this.withSavepointIfNeeded(() => this.create(merged));
+    } catch (error) {
+      if (!EnsembleBuilder.isUniqueViolation(error)) {
+        throw error;
+      }
+
+      const raced = await this.matchingWhere(attributes).useWritePdo().first();
+
+      if (!raced) {
+        throw error;
+      }
+
+      return raced;
+    }
+  }
+
+  /**
+   * Create or update a record matching the attributes, and fill it with values
+   *
+   * A row this call wrote is already filled: the values were part of the
+   * insert. Only a row that was found waiting gets the values saved onto it.
+   * Laravel: Eloquent\Builder::updateOrCreate()
+   */
+  async updateOrCreate(
+    attributes: Record<string, any>,
+    values: Record<string, any> | (() => Record<string, any> | Promise<Record<string, any>>) = {}
+  ): Promise<T> {
+    const instance = await this.firstOrCreate(attributes, values);
+
+    if (!instance.wasRecentlyCreated) {
+      instance.fill(await EnsembleBuilder.resolveValues(values));
+      await instance.save();
+    }
+
+    return instance;
+  }
+
+  /**
+   * Create a record matching the attributes, or increment the existing one
+   *
+   * A fresh row starts at the default; a row that was already there moves by
+   * the step through the database's own arithmetic, so two callers counting
+   * the same key add up rather than overwrite.
+   * Laravel: Eloquent\Builder::incrementOrCreate()
+   */
+  async incrementOrCreate(
+    attributes: Record<string, any>,
+    column: string = 'count',
+    defaultValue: number = 1,
+    step: number = 1,
+    extra: Record<string, any> = {}
+  ): Promise<T> {
+    const instance = await this.firstOrCreate(attributes, { ...extra, [column]: defaultValue });
+
+    if (!instance.wasRecentlyCreated) {
+      await instance.increment(column, step, extra);
+    }
+
+    return instance;
+  }
+
+  /**
+   * Execute the callback in a savepoint when a transaction is already open
+   *
+   * Outside a transaction the callback runs on its own: there is nothing to
+   * roll back to, and wrapping it would only announce a savepoint nobody asked
+   * for. Inside one, the callback's failure unwinds to this point while the
+   * work the outer transaction already did stays in place.
+   * Laravel: Eloquent\Builder::withSavepointIfNeeded()
+   */
+  async withSavepointIfNeeded<TResult>(scope: () => TResult | Promise<TResult>): Promise<TResult> {
+    const connection = this.model.getConnection();
+
+    if (connection.getTransactionLevel() > 0) {
+      return connection.transaction(async () => scope());
+    }
+
+    return await scope();
+  }
+
+  /**
+   * The query that matches an attribute map, each pair applied as an equality
+   * constraint - which is how Eloquent reads `where(['email' => ...])` - on a
+   * clone, so a find-or-write never leaves its wheres behind on the caller's
+   * builder.
+   */
+  protected matchingWhere(attributes: Record<string, any>): EnsembleBuilder<T> {
+    const query = this.clone();
+
+    for (const [column, value] of Object.entries(attributes)) {
+      query.where(column, '=', value);
+    }
+
+    return query;
+  }
+
+  /**
+   * The values half of a find-or-write, resolved once: Eloquent lets a
+   * callback stand in for the attribute map.
+   */
+  protected static async resolveValues(
+    values: Record<string, any> | (() => Record<string, any> | Promise<Record<string, any>>)
+  ): Promise<Record<string, any>> {
+    return typeof values === 'function' ? await values() : values;
+  }
+
+  /**
+   * Whether a failed write was rejected by a unique index, the one conflict
+   * `createOrFirst` can resolve by reading the row somebody else committed.
+   */
+  protected static isUniqueViolation(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error);
+
+    return /unique|duplicate/i.test(message);
+  }
+
+  /**
+   * Insert new records or update the existing ones
+   *
+   * The unique columns decide which rows conflict, the update list which
+   * columns a conflicting row takes from the incoming values (or a bound
+   * replacement for). With timestamps on, every row is stamped going in and
+   * `updated_at` joins the update list, so a refresh moves the clock without
+   * rewriting when the row was created. Returns how many rows the statement
+   * wrote.
+   * Laravel: Eloquent\Builder::upsert()
+   */
+  async upsert(
+    values: Record<string, any> | Record<string, any>[],
+    uniqueBy: string | string[],
+    update?: string[] | Record<string, any>
+  ): Promise<number> {
+    const rows = Array.isArray(values) ? values : [values];
+
+    if (rows.length === 0) {
+      return 0;
+    }
+
+    // The default update list is read off the caller's own columns - before
+    // the timestamps go in - so `created_at` never becomes a conflict column
+    // the caller did not ask to rewrite.
+    const updateEntries =
+      update === undefined || update === null
+        ? Object.keys(rows[0]).map((column): UpsertEntry => [column, undefined])
+        : upsertEntries(update);
+
+    return super.upsert(
+      this.addTimestampsToUpsertValues(rows),
+      uniqueBy,
+      this.addUpdatedAtToUpsertColumns(updateEntries)
+    );
+  }
+
+  /**
+   * Stamp every upsert row with the model's clock, keeping any timestamp the
+   * caller set themselves.
+   * Laravel: Eloquent\Builder::addTimestampsToUpsertValues()
+   */
+  protected addTimestampsToUpsertValues(rows: Record<string, any>[]): Record<string, any>[] {
+    if (!this.model.usesTimestamps()) {
+      return rows;
+    }
+
+    const columns = [this.model.getCreatedAtColumn(), this.model.getUpdatedAtColumn()].filter(
+      (column): column is string => typeof column === 'string'
+    );
+
+    if (columns.length === 0) {
+      return rows;
+    }
+
+    const time = new Date();
+
+    return rows.map((row) => {
+      let stamped = row;
+
+      for (const column of columns) {
+        stamped = { [column]: time, ...stamped };
+      }
+
+      return stamped;
+    });
+  }
+
+  /**
+   * Make `updated_at` one of the columns an upsert conflict refreshes, the way
+   * a plain save would move the clock.
+   * Laravel: Eloquent\Builder::addUpdatedAtToUpsertColumns()
+   */
+  protected addUpdatedAtToUpsertColumns(update: UpsertEntry[]): UpsertEntry[] {
+    if (!this.model.usesTimestamps()) {
+      return update;
+    }
+
+    const column = this.model.getUpdatedAtColumn();
+
+    if (!column || update.some(([name]) => name === column)) {
+      return update;
+    }
+
+    return [...update, [column, undefined]];
+  }
+
+  /**
+   * Update the `updated_at` column of every matching row (and nothing else)
+   *
+   * A column name - or a list of them - stamps those columns instead, the way
+   * the relation `touch()` uses it. With timestamps off there is no clock to
+   * move and nothing is written.
+   * Laravel: Eloquent\Builder::touch()
+   */
+  async touch(column?: string | string[]): Promise<number | false> {
+    const time = new Date();
+
+    if (column !== undefined && column !== null && (typeof column === 'string' || column.length > 0)) {
+      const names = typeof column === 'string' ? [column] : column;
+      const values: Record<string, any> = {};
+
+      for (const name of names) {
+        values[name] = time;
+      }
+
+      return this.update(values);
+    }
+
+    const updatedAt = this.model.getUpdatedAtColumn();
+
+    if (!this.model.usesTimestamps() || !updatedAt) {
+      return false;
+    }
+
+    return this.update({ [updatedAt]: time });
+  }
+
+  /**
+   * Increment a column's value on every matching row, stamping the clock
+   * Laravel: Eloquent\Builder::increment()
+   */
+  async increment(column: string, amount: number = 1, extra: Record<string, any> = {}): Promise<number> {
+    this.applyScopes();
+
+    return super.increment(column, amount, this.addUpdatedAtColumn(extra));
+  }
+
+  /**
+   * Decrement a column's value on every matching row, stamping the clock
+   * Laravel: Eloquent\Builder::decrement()
+   */
+  async decrement(column: string, amount: number = 1, extra: Record<string, any> = {}): Promise<number> {
+    this.applyScopes();
+
+    return super.decrement(column, amount, this.addUpdatedAtColumn(extra));
+  }
+
+  /**
+   * Increment several columns in one statement, stamping the clock
+   * Laravel: Eloquent\Builder::incrementEach()
+   */
+  async incrementEach(columns: Record<string, number | string>, extra: Record<string, any> = {}): Promise<number> {
+    this.applyScopes();
+
+    return super.incrementEach(columns, this.addUpdatedAtColumn(extra));
+  }
+
+  /**
+   * Decrement several columns in one statement, stamping the clock
+   * Laravel: Eloquent\Builder::decrementEach()
+   */
+  async decrementEach(columns: Record<string, number | string>, extra: Record<string, any> = {}): Promise<number> {
+    this.applyScopes();
+
+    return super.decrementEach(columns, this.addUpdatedAtColumn(extra));
+  }
+
+  /**
+   * Add the model's `updated_at` stamp to a bulk write's values, leaving a
+   * value the caller set themselves in charge.
+   * Laravel: Eloquent\Builder::addUpdatedAtColumn()
+   */
+  protected addUpdatedAtColumn(values: Record<string, any>): Record<string, any> {
+    if (!this.model.usesTimestamps()) {
+      return values;
+    }
+
+    const column = this.model.getUpdatedAtColumn();
+
+    if (!column || column in values) {
+      return values;
+    }
+
+    return { [column]: new Date(), ...values };
+  }
+
+  /**
+   * Hard delete every model with the given keys, trashed rows included
+   *
+   * Each row is loaded and force-deleted through its own model, so a
+   * soft-deleting class really removes its rows here - the whole point of
+   * `forceDestroy` next to `destroy` - and every delete runs the lifecycle.
+   * Laravel: Eloquent\Model::forceDestroy()
+   */
+  async forceDestroy(keys: any[]): Promise<number> {
+    const query = this.clone().withTrashed().whereIn(this.model.getKeyName(), keys);
+
+    let deleted = 0;
+
+    for (const model of await query.get()) {
+      if (await model.forceDelete()) {
+        deleted++;
+      }
+    }
+
+    return deleted;
+  }
+
+  /**
    * Update records in the database
    */
   async update(values: Record<string, any>): Promise<number> {
@@ -1505,26 +1925,28 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
    *
    * The total runs through the same aggregate path as `count()` - scopes
    * included - and the page itself is fetched with the query's own wheres,
-   * orders, and eager loads.
+   * orders, and eager loads. With no page size given, the model's own
+   * `getPerPage()` decides it, which is what `setPerPage()` sets.
    * Laravel: Eloquent\Builder::paginate()
    */
   async paginate(
-    perPage: number = 15,
+    perPage?: number,
     page: number = 1,
     columns: string[] = ['*'],
     options: LengthAwareOptions = {}
   ): Promise<LengthAwarePaginator<T>> {
+    const size = perPage ?? this.model.getPerPage();
     const total = await this.clone().count();
 
     const items =
       total > 0
         ? await this.clone()
             .select(...columns)
-            .forPage(page, perPage)
+            .forPage(page, size)
             .get()
         : [];
 
-    return new LengthAwarePaginator<T>(items, total, perPage, page, options);
+    return new LengthAwarePaginator<T>(items, total, size, page, options);
   }
 
   /**
@@ -1533,18 +1955,19 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
    * Laravel: Eloquent\Builder::simplePaginate()
    */
   async simplePaginate(
-    perPage: number = 15,
+    perPage?: number,
     page: number = 1,
     columns: string[] = ['*'],
     options: PaginationOptions = {}
   ): Promise<Paginator<T>> {
+    const size = perPage ?? this.model.getPerPage();
     const rows = await this.clone()
       .select(...columns)
-      .offset((page - 1) * perPage)
-      .limit(perPage + 1)
+      .offset((page - 1) * size)
+      .limit(size + 1)
       .get();
 
-    return new Paginator<T>(rows, perPage, page, options);
+    return new Paginator<T>(rows, size, page, options);
   }
 
   /**
@@ -1557,11 +1980,12 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
    * Laravel: Eloquent\Builder::cursorPaginate()
    */
   async cursorPaginate(
-    perPage: number = 15,
+    perPage?: number,
     cursor?: string | Cursor | null,
     columns: string[] = ['*'],
     options: PaginationOptions & { cursorName?: string } = {}
   ): Promise<CursorPaginator<T>> {
+    const size = perPage ?? this.model.getPerPage();
     const query = this.clone();
     const decoded =
       cursor === null || cursor === undefined || cursor === ''
@@ -1606,7 +2030,7 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
 
     const rows = await query
       .select(...columns)
-      .limit(perPage + 1)
+      .limit(size + 1)
       .get();
 
     let items: T[];
@@ -1615,17 +2039,17 @@ export class EnsembleBuilder<T extends Ensemble> extends QueryBuilder<T> {
 
     if (back) {
       // The extra row sits at the far end of the walk, first once flipped
-      hasPrevious = rows.length > perPage;
+      hasPrevious = rows.length > size;
       const forward = [...rows].reverse();
       items = hasPrevious ? forward.slice(1) : forward;
       hasMore = items.length > 0;
     } else {
-      hasMore = rows.length > perPage;
-      items = hasMore ? rows.slice(0, perPage) : rows;
+      hasMore = rows.length > size;
+      items = hasMore ? rows.slice(0, size) : rows;
       hasPrevious = decoded !== null;
     }
 
-    return new CursorPaginator<T>(items, perPage, decoded, { ...options, index, hasMore, hasPrevious });
+    return new CursorPaginator<T>(items, size, decoded, { ...options, index, hasMore, hasPrevious });
   }
 
   /**

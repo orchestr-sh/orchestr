@@ -29,7 +29,7 @@ import {
 import { getGlobalApp } from '@/Support/helpers';
 import { LazyCollection } from '@/Support/LazyCollection';
 import { Expression } from './Expression';
-import { isListOperator, QueryGrammar, type QueryState } from './Grammars';
+import { isListOperator, QueryGrammar, type QueryState, type UpsertEntry } from './Grammars';
 
 /**
  * The clause a binding belongs to. Flattened in this order so bindings always
@@ -148,6 +148,22 @@ class PendingVectorBinding {
  * waiting for a prompt to be embedded.
  */
 type VectorBinding = string | PendingVectorBinding;
+
+/**
+ * Read an upsert's update list as columns to set: a plain list of names takes
+ * the value the insert carried for that column, and a map binds the value given
+ * for it instead.
+ * Laravel: the mixed list/map `$update` array Eloquent hands the grammar.
+ */
+export function upsertEntries(update: string[] | Record<string, any> | UpsertEntry[]): UpsertEntry[] {
+  if (Array.isArray(update)) {
+    return update.map(
+      (entry): UpsertEntry => (Array.isArray(entry) ? [String(entry[0]), entry[1]] : [String(entry), undefined])
+    );
+  }
+
+  return Object.entries(update);
+}
 
 export class Builder<T = any> implements QueryBuilderInterface<T> {
   protected _columns: (string | Expression)[] = ['*'];
@@ -1060,8 +1076,8 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   }
 
   /**
-   * The shared increment/decrement statement: the same compiled update, with
-   * the arithmetic operator as the only difference.
+   * The shared increment/decrement statement: one statement, and the operator
+   * is all that differs.
    */
   protected async incrementOrDecrement(
     column: string,
@@ -1079,6 +1095,229 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
     const bindings = [amount, ...Object.values(extra), ...this.getBindingsFor(['where'])];
 
     return await this.adapter.update(sql, bindings);
+  }
+
+  /**
+   * Add the given amounts to the given columns of every matching row
+   *
+   * Each column moves against its own stored value (`votes = votes + ?`) and
+   * all of them move in one statement, so a set of counters is raised or
+   * lowered atomically rather than column by column.
+   * Laravel: Query\Builder::incrementEach()
+   */
+  async incrementEach(columns: Record<string, number | string>, extra: Record<string, any> = {}): Promise<number> {
+    return this.incrementOrDecrementEach(columns, extra, false);
+  }
+
+  /**
+   * Subtract the given amounts from the given columns of every matching row
+   * Laravel: Query\Builder::decrementEach()
+   */
+  async decrementEach(columns: Record<string, number | string>, extra: Record<string, any> = {}): Promise<number> {
+    return this.incrementOrDecrementEach(columns, extra, true);
+  }
+
+  /**
+   * The shared multi-column increment/decrement: one statement per walk, the
+   * arithmetic operator as the only difference - the single-column method's
+   * rule stretched to a whole map.
+   */
+  protected async incrementOrDecrementEach(
+    columns: Record<string, number | string>,
+    extra: Record<string, any>,
+    decrement: boolean
+  ): Promise<number> {
+    if (!this._table) {
+      throw new Error('Cannot increment or decrement without specifying a table');
+    }
+
+    const word = decrement ? 'decrement' : 'increment';
+    const entries = Object.entries(columns);
+
+    if (entries.length > 0 && entries.every(([column]) => /^\d+$/.test(column))) {
+      throw new Error(`Non-associative array passed to ${word}Each method.`);
+    }
+
+    const amounts = entries.map(([column, amount]) => {
+      const numeric = typeof amount === 'string' && amount.trim() !== '' ? Number(amount) : amount;
+
+      if (typeof numeric !== 'number' || !Number.isFinite(numeric)) {
+        throw new Error(`Non-numeric value passed as ${word} amount for column: '${column}'.`);
+      }
+
+      return numeric;
+    });
+
+    await this.resolveVectors();
+
+    const sql = this.grammar.compileIncrementEach(
+      this.toQueryState(),
+      entries.map(([column]) => column),
+      extra,
+      decrement
+    );
+    const bindings = [...amounts, ...Object.values(extra), ...this.getBindingsFor(['where'])];
+
+    return await this.adapter.update(sql, bindings);
+  }
+
+  /**
+   * Insert new records, or update the ones the unique index already holds
+   *
+   * One statement carries the whole write: rows with the index free insert,
+   * rows that collide refresh the columns the caller names, and the driver's
+   * affected count answers how many rows moved. Every value is bound - only
+   * grammar-owned identifiers reach the statement text.
+   * Laravel: Query\Builder::upsert()
+   */
+  async upsert(
+    values: Record<string, any> | Record<string, any>[],
+    uniqueBy: string | string[],
+    update?: string[] | Record<string, any> | UpsertEntry[]
+  ): Promise<number> {
+    if (!this._table) {
+      throw new Error('Cannot upsert without specifying a table');
+    }
+
+    const uniqueColumns = Array.isArray(uniqueBy) ? uniqueBy : [uniqueBy];
+
+    if (uniqueColumns.length === 0) {
+      throw new Error('The unique columns must not be empty.');
+    }
+
+    const records = this.recordsInColumnOrder(values);
+
+    if (records.length === 0) {
+      return 0;
+    }
+
+    // An explicitly empty update list means "insert what is new and leave the
+    // rest alone" - the rows go in, but a conflict never rewrites anything.
+    if (update !== undefined && update !== null && upsertEntries(update).length === 0) {
+      return (await this.insert(records)) ? 1 : 0;
+    }
+
+    const updateEntries =
+      update === undefined || update === null
+        ? Object.keys(records[0]).map((column): UpsertEntry => [column, undefined])
+        : upsertEntries(update);
+
+    await this.resolveVectors();
+
+    const sql = this.grammar.compileUpsert(this.toQueryState(), records, uniqueColumns, updateEntries);
+    const bindings = [
+      ...this.insertBindings(records),
+      ...updateEntries.filter(([, value]) => value !== undefined).map(([, value]) => value),
+    ];
+
+    return await this.adapter.update(sql, bindings);
+  }
+
+  /**
+   * Insert new records, skipping the rows a unique index refuses
+   * Laravel: Query\Builder::insertOrIgnore()
+   */
+  async insertOrIgnore(values: Record<string, any> | Record<string, any>[]): Promise<number> {
+    if (!this._table) {
+      throw new Error('Cannot insert without specifying a table');
+    }
+
+    const records = Array.isArray(values) ? values : [values];
+
+    if (records.length === 0) {
+      return 0;
+    }
+
+    const sql = this.grammar.compileInsertOrIgnore(this.toQueryState(), records);
+
+    return await this.adapter.update(sql, this.insertBindings(records));
+  }
+
+  /**
+   * Insert new records without failing on conflicts, handing the written rows
+   * back
+   *
+   * The rows come through `RETURNING` so the caller can tell an insert from a
+   * skip: an empty result means the index refused the row, and the model never
+   * pretends to hold a key it did not get.
+   * Laravel: Query\Builder::insertOrIgnoreReturning()
+   */
+  async insertOrIgnoreReturning(
+    values: Record<string, any> | Record<string, any>[],
+    columns?: string | string[],
+    uniqueBy?: string | string[] | null
+  ): Promise<any[]> {
+    if (!this._table) {
+      throw new Error('Cannot insert without specifying a table');
+    }
+
+    const records = Array.isArray(values) ? values : [values];
+
+    if (records.length === 0) {
+      return [];
+    }
+
+    let uniqueColumns: string[] | undefined;
+
+    if (uniqueBy !== undefined && uniqueBy !== null) {
+      uniqueColumns = Array.isArray(uniqueBy) ? uniqueBy : [uniqueBy];
+
+      if (uniqueColumns.length === 0) {
+        throw new Error('The unique columns must not be empty.');
+      }
+    }
+
+    const returning = this.resolveReturningColumns(columns);
+    const sql = this.grammar.compileInsertOrIgnoreReturning(this.toQueryState(), records, returning, uniqueColumns);
+
+    return await this.adapter.select(sql, this.insertBindings(records));
+  }
+
+  /**
+   * Insert the row the attributes describe, or update the rows they match
+   *
+   * The attribute pairs double as the search and the seed: they constrain the
+   * lookup, they go into a row that turns out to be missing, and the values
+   * name what an existing row is refreshed with. The caller's builder keeps the
+   * where clauses either way, so the rows the lookup found are the rows the
+   * write touches.
+   * Laravel: Query\Builder::updateOrInsert()
+   */
+  async updateOrInsert(
+    attributes: Record<string, any>,
+    values: Record<string, any> | ((exists: boolean) => Record<string, any> | Promise<Record<string, any>>) = {}
+  ): Promise<boolean> {
+    for (const [column, value] of Object.entries(attributes)) {
+      this.where(column, '=', value);
+    }
+
+    const exists = await this.exists();
+    const resolved = typeof values === 'function' ? await values(exists) : values;
+
+    if (!exists) {
+      return await this.insert({ ...attributes, ...resolved });
+    }
+
+    if (Object.keys(resolved).length === 0) {
+      return true;
+    }
+
+    return (await this.limit(1).update(resolved)) > 0;
+  }
+
+  /**
+   * The records an upsert writes, each column list sorted into key order
+   *
+   * Laravel's `upsert()` sorts every row's keys before compiling: one column
+   * list is drawn for the whole batch, and each row's values have to sit in the
+   * order the statement names its columns in.
+   */
+  protected recordsInColumnOrder(values: Record<string, any> | Record<string, any>[]): Record<string, any>[] {
+    const records = Array.isArray(values) ? values : [values];
+
+    return records.map((record) =>
+      Object.fromEntries(Object.entries(record).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)))
+    );
   }
 
   /**

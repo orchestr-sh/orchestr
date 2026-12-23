@@ -5,7 +5,7 @@
  */
 
 import type { Expression } from '@/Database/Query/Expression';
-import { QueryGrammar, type QueryState } from './QueryGrammar';
+import { QueryGrammar, type QueryState, type UpsertEntry } from './QueryGrammar';
 
 export class PostgresGrammar extends QueryGrammar {
   /**
@@ -62,5 +62,36 @@ export class PostgresGrammar extends QueryGrammar {
    */
   compileLock(query: QueryState): string {
     return query.lock === 'update' ? 'FOR UPDATE' : query.lock === 'share' ? 'FOR SHARE' : '';
+  }
+
+  /**
+   * Insert a row, or let the conflict pass by it.
+   * Laravel: PostgresGrammar::compileInsertOrIgnore()
+   */
+  compileInsertOrIgnore(query: QueryState, records: Record<string, any>[]): string {
+    return `${this.compileInsert(query, records)} ON CONFLICT DO NOTHING`;
+  }
+
+  /**
+   * The conflict-skipping insert that still reports what it wrote; naming the
+   * unique columns narrows the skip to exactly those indexes.
+   * Laravel: PostgresGrammar::compileInsertOrIgnoreReturning()
+   */
+  compileInsertOrIgnoreReturning(
+    query: QueryState,
+    records: Record<string, any>[],
+    returning: string[],
+    uniqueBy?: string[]
+  ): string {
+    return this.compileConflictInsertOrIgnoreReturning(query, records, returning, uniqueBy);
+  }
+
+  /**
+   * Upserts refresh the colliding row from the `excluded` pseudo-row, the same
+   * shape SQLite uses.
+   * Laravel: PostgresGrammar::compileUpsert()
+   */
+  compileUpsert(query: QueryState, records: Record<string, any>[], uniqueBy: string[], update: UpsertEntry[]): string {
+    return this.compileConflictUpsert(query, records, uniqueBy, update);
   }
 }

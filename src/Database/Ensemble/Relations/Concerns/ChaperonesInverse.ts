@@ -192,6 +192,17 @@ async function touchThroughLink(child: Ensemble, link: ChaperoneLink): Promise<v
     return;
   }
 
+  // `withoutTouching()` keeps the owner's clock exactly where it was. The
+  // question goes to the owner class - the row the stamp would land on - and
+  // only the ignore list is consulted: a chaperone configured with custom
+  // columns still stamps them for an owner that has no `updated_at`, the way
+  // it always has.
+  const ownerClass = (resolved.owner as object).constructor as any;
+
+  if (ownerClass && typeof ownerClass.touchesIgnoredFor === 'function' && ownerClass.touchesIgnoredFor(ownerClass)) {
+    return;
+  }
+
   const names =
     link.columns && link.columns.length > 0
       ? link.columns

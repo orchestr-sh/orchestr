@@ -45,7 +45,9 @@ const SCHEMA = `
   );
   CREATE TABLE staff (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT
+    name TEXT,
+    created_at TEXT,
+    updated_at TEXT
   );
   CREATE TABLE staff_role (
     staff_id INTEGER NOT NULL,
@@ -58,15 +60,21 @@ const SCHEMA = `
   );
   CREATE TABLE posts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    title TEXT
+    title TEXT,
+    created_at TEXT,
+    updated_at TEXT
   );
   CREATE TABLE videos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    title TEXT
+    title TEXT,
+    created_at TEXT,
+    updated_at TEXT
   );
   CREATE TABLE tags (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT
+    name TEXT,
+    created_at TEXT,
+    updated_at TEXT
   );
   CREATE TABLE taggables (
     tag_id INTEGER NOT NULL,

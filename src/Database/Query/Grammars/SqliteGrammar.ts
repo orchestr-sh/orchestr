@@ -4,7 +4,7 @@
  * Compiles query state for SQLite (and the `better-sqlite3` driver).
  */
 
-import { QueryGrammar, type QueryState } from './QueryGrammar';
+import { QueryGrammar, type QueryState, type UpsertEntry } from './QueryGrammar';
 
 export class SqliteGrammar extends QueryGrammar {
   /**
@@ -40,5 +40,36 @@ export class SqliteGrammar extends QueryGrammar {
    */
   protected parameterizeBoolean(value: boolean): string {
     return value ? '1' : '0';
+  }
+
+  /**
+   * Insert a row, or skip it when the unique index refuses.
+   * Laravel: SQLiteGrammar::compileInsertOrIgnore()
+   */
+  compileInsertOrIgnore(query: QueryState, records: Record<string, any>[]): string {
+    return this.compileInsert(query, records).replace('INSERT INTO', 'INSERT OR IGNORE INTO');
+  }
+
+  /**
+   * Insert and hand back what came out, skipping conflicts: an empty row list
+   * is the answer to "the index already had this".
+   * Laravel: SQLiteGrammar::compileInsertOrIgnoreReturning()
+   */
+  compileInsertOrIgnoreReturning(
+    query: QueryState,
+    records: Record<string, any>[],
+    returning: string[],
+    uniqueBy?: string[]
+  ): string {
+    return this.compileConflictInsertOrIgnoreReturning(query, records, returning, uniqueBy);
+  }
+
+  /**
+   * Upserts read their conflicts off a unique index and take the new values
+   * from the `excluded` pseudo-row.
+   * Laravel: SQLiteGrammar::compileUpsert()
+   */
+  compileUpsert(query: QueryState, records: Record<string, any>[], uniqueBy: string[], update: UpsertEntry[]): string {
+    return this.compileConflictUpsert(query, records, uniqueBy, update);
   }
 }
