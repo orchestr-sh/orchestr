@@ -16,7 +16,7 @@
 
 export type CollectionKey = string | number;
 
-type KeyOrCallback<T> = CollectionKey | ((value: T, key: CollectionKey) => any);
+export type KeyOrCallback<T> = CollectionKey | ((value: T, key: CollectionKey) => any);
 
 export class Collection<T = any> extends Array<T> {
   /**
@@ -1276,8 +1276,11 @@ export class Collection<T = any> extends Array<T> {
 
   /**
    * Resolve a value from an item using a key or a callback
+   *
+   * Shared with LazyCollection so both enumeration classes keep identical
+   * callback/key semantics.
    */
-  private static extract(item: any, callbackOrKey: KeyOrCallback<any>, key: CollectionKey): any {
+  static extract(item: any, callbackOrKey: KeyOrCallback<any>, key: CollectionKey): any {
     if (typeof callbackOrKey === 'function') {
       return callbackOrKey(item, key);
     }
@@ -1292,7 +1295,7 @@ export class Collection<T = any> extends Array<T> {
   /**
    * Normalize a key so numeric-string keys become real array indexes
    */
-  private static normalizeKey(key: CollectionKey): CollectionKey {
+  static normalizeKey(key: CollectionKey): CollectionKey {
     if (typeof key === 'string' && Collection.isIndexKey(key)) {
       return Number(key);
     }
@@ -1309,8 +1312,10 @@ export class Collection<T = any> extends Array<T> {
 
   /**
    * Loose (Laravel ==) comparison for scalar values
+   *
+   * Shared with LazyCollection for identical truth semantics.
    */
-  private static looselyEqual(a: any, b: any): boolean {
+  static looselyEqual(a: any, b: any): boolean {
     if (a === b) {
       return true;
     }
@@ -1340,8 +1345,10 @@ export class Collection<T = any> extends Array<T> {
 
   /**
    * Compare two values with a Laravel-style where operator
+   *
+   * Shared with LazyCollection for identical where semantics.
    */
-  private static compare(operator: string, left: any, right: any): boolean {
+  static compare(operator: string, left: any, right: any): boolean {
     switch (operator) {
       case '>':
         return left > right;

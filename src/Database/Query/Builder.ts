@@ -27,6 +27,7 @@ import {
   OrderByClause,
 } from '@/Database/Contracts/QueryBuilderInterface';
 import { getGlobalApp } from '@/Support/helpers';
+import { LazyCollection } from '@/Support/LazyCollection';
 import { Expression } from './Expression';
 import { isListOperator, QueryGrammar, type QueryState } from './Grammars';
 
@@ -617,6 +618,45 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
     const sql = this.toSql();
     const results = await this.adapter.select<T>(sql, this.getBindings());
     return results;
+  }
+
+  /**
+   * Lazily stream the results as a LazyCollection
+   *
+   * The rows are paged through the same clone-and-forPage path `chunk()` uses,
+   * but only one page is in memory at a time and the next page is never
+   * queried until the consumer pulls past the current one - so taking a few
+   * values off the front never loads the full result set.
+   *
+   * Consume it with `for await`, `allAsync()`, `collectAsync()`, `eachAsync()`,
+   * `takeAsync()`, `mapAsync()` or `filterAsync()`.
+   * Laravel: Builder::lazy()
+   */
+  lazy(size = 1024): LazyCollection<T> {
+    const pageSize = Math.max(Math.trunc(size) || 0, 1);
+    const self = this;
+
+    return LazyCollection.fromAsync(async function* (): AsyncGenerator<T> {
+      let page = 1;
+
+      while (true) {
+        const results = await self.clone().forPage(page, pageSize).get();
+
+        if (results.length === 0) {
+          return;
+        }
+
+        for (const result of results) {
+          yield result;
+        }
+
+        if (results.length < pageSize) {
+          return;
+        }
+
+        page++;
+      }
+    });
   }
 
   /**
