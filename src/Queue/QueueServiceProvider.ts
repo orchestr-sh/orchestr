@@ -10,6 +10,7 @@ import type { QueueConfig, QueueConnectionConfig } from './QueueManager';
 import { DatabaseDriver } from './Drivers/DatabaseDriver';
 import { NullDriver } from './Drivers/NullDriver';
 import { RedisDriver } from './Drivers/RedisDriver';
+import { SqsQueue } from './Drivers/SqsQueue';
 import { SyncDriver } from './Drivers/SyncDriver';
 import { DatabaseFailedJobProvider } from './Failed/DatabaseFailedJobProvider';
 import { QueueManager } from './QueueManager';
@@ -34,6 +35,12 @@ export class QueueServiceProvider extends ServiceProvider {
       // the driver runs through it (config.connection selects the named
       // Redis connection); otherwise it self-connects from its own config.
       manager.registerDriver('redis', (driverConfig) => new RedisDriver(this.withSharedRedis(driverConfig)));
+      // @aws-sdk/client-sqs is an optional peer dependency; the driver only
+      // imports the SDK (and therefore only requires it) when an sqs
+      // connection first sends a request. A preconfigured client (or an
+      // async clientFactory) can be injected through the connection config
+      // to bypass SDK resolution entirely - which is how the tests run.
+      manager.registerDriver('sqs', (driverConfig) => new SqsQueue(driverConfig));
 
       return manager;
     });
@@ -112,6 +119,21 @@ export class QueueServiceProvider extends ServiceProvider {
           port: Number(process.env.REDIS_PORT || 6379),
           password: process.env.REDIS_PASSWORD || undefined,
           db: Number(process.env.REDIS_DB || 0),
+        },
+        sqs: {
+          // Laravel config/queue.php: credentials fall back to the ambient
+          // AWS credential chain when key/secret are absent.
+          driver: 'sqs',
+          key: process.env.AWS_ACCESS_KEY_ID || undefined,
+          secret: process.env.AWS_SECRET_ACCESS_KEY || undefined,
+          token: process.env.AWS_SESSION_TOKEN || undefined,
+          prefix:
+            process.env.SQS_PREFIX ||
+            `https://sqs.${process.env.AWS_DEFAULT_REGION || 'us-east-1'}.amazonaws.com/your-account-id`,
+          queue: process.env.SQS_QUEUE || 'default',
+          suffix: process.env.SQS_SUFFIX || undefined,
+          region: process.env.AWS_DEFAULT_REGION || 'us-east-1',
+          after_commit: false,
         },
       },
       failed: {

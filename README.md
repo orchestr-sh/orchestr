@@ -4187,7 +4187,7 @@ Destructive commands (`db:wipe`, replacing an existing key with `key:generate`, 
 
 ## Queue System
 
-Orchestr provides a powerful queue system for deferring time-intensive tasks. Jobs can be pushed to various drivers (sync, database, redis, null), retried on failure, organized into chains and batches, and monitored through a comprehensive CLI.
+Orchestr provides a powerful queue system for deferring time-intensive tasks. Jobs can be pushed to various drivers (sync, database, redis, sqs, null), retried on failure, organized into chains and batches, and monitored through a comprehensive CLI.
 
 ### Configuration
 
@@ -4225,6 +4225,22 @@ app.register(new QueueServiceProvider(app));
         port: 6379,
         password: undefined,
         db: 0,
+      },
+      sqs: {
+        driver: 'sqs',
+        key: process.env.AWS_ACCESS_KEY_ID, // optional; falls back to the ambient credential chain
+        secret: process.env.AWS_SECRET_ACCESS_KEY,
+        token: process.env.AWS_SESSION_TOKEN,
+        prefix: 'https://sqs.us-east-1.amazonaws.com/your-account-id',
+        queue: 'default',
+        suffix: undefined, // appended to every queue name (before .fifo)
+        region: 'us-east-1',
+        after_commit: false,
+        // Optional driver knobs (defaults shown):
+        visibility_timeout: undefined, // leave the queue's own AWS setting in force
+        wait_time_seconds: 0, // long-poll window for pop()
+        retention_period: 1209600, // message-retention window used for delay validation
+        queue_attributes: { high: { visibility_timeout: 120, wait_time_seconds: 5 } },
       },
     },
     failed: {
@@ -4269,6 +4285,54 @@ import { RedisQueueDriver } from '@orchestr-sh/orchestr';
 // Or register it explicitly with your own client (handy for tests):
 const manager = app.make<QueueManager>('queue');
 manager.registerDriver('redis', (config) => new RedisQueueDriver(config, myRedisClient));
+```
+
+### SQS Driver
+
+The `sqs` driver stores jobs as Amazon SQS messages (it mirrors Laravel's
+`Illuminate\Queue\SqsQueue`). Reservation uses SQS's own visibility timeout:
+a popped message stays hidden from other consumers until it is deleted
+(success) or `changeMessageVisibility` re-times it (release), so a crashed
+worker's job simply becomes visible again - and its attempt count comes from
+`ApproximateReceiveCount`, which increments once per delivery.
+
+`@aws-sdk/client-sqs` is an optional peer dependency. Install it only when you
+use an sqs connection:
+
+```bash
+npm install @aws-sdk/client-sqs
+```
+
+SQS's service limits are validated before a request is ever signed, and
+provider-side rejections map onto the same actionable errors:
+
+- `later()` delays over 15 minutes (the `DelaySeconds` cap) throw `SqsLimitExceededException`
+- release delays over 12 hours (the visibility-timeout cap) throw the same
+- payloads over 256 KiB (the message-size cap) throw the same
+- delays/releases that outlive the queue's `retention_period` (14 days at most)
+  throw the same, since the message would be discarded before it is delivered
+
+Queue names resolve through `prefix` + name + `suffix` exactly like Laravel
+(`https://sqs.<region>.amazonaws.com/<account>/<name>`), full queue URLs pass
+through untouched, and a `.fifo` name keeps its extension last. FIFO queues
+get deterministic `MessageGroupId`/`MessageDeduplicationId` values: jobs can
+carry a `messageGroup` property/method and a `deduplicationId` (or
+`deduplicator`) hook, `pushRaw` accepts `MessageGroupId`/`MessageDeduplicationId`
+options, and the driver defaults to the queue name / a payload hash - so
+identical payloads deduplicate within SQS's 5-minute window. Per-job delays
+throw on FIFO queues, since AWS rejects the combination.
+
+AWS failures surface as framework exceptions rather than raw SDK errors:
+`QueueDoesNotExistException`, `QueueCredentialsException`,
+`QueueThrottledException`, and `SqsQueueException` (base) - messages are
+credential-redacted and never include job payloads.
+
+```typescript
+import { SqsQueue } from '@orchestr-sh/orchestr';
+
+// Or register it explicitly with your own client (handy for tests):
+const manager = app.make<QueueManager>('queue');
+manager.registerDriver('sqs', (config) => new SqsQueue(config, myFakeOrRealSqsClient));
 ```
 
 ### Testing: Faking the Queue
@@ -4908,7 +4972,7 @@ Queue.looping(() => {
 ### Custom Queue Drivers
 
 Extend the queue system with custom drivers. Built-in drivers include `sync`,
-`database`, `null`, and `redis`; a custom driver implements the same
+`database`, `null`, `redis`, and `sqs`; a custom driver implements the same
 `QueueDriver` contract (and optionally `executesInline()` /
 `getTransactionConnection()` to integrate with unique jobs and `after_commit`
 dispatching):
@@ -4916,21 +4980,21 @@ dispatching):
 ```typescript
 import { QueueDriver, QueueDriverJob, Job } from '@orchestr-sh/orchestr';
 
-class SqsDriver implements QueueDriver {
+class RabbitMqDriver implements QueueDriver {
   async push(job: Job, queue?: string): Promise<string> {
-    // Push job to SQS
+    // Push job to RabbitMQ
     return jobId;
   }
 
   async pop(queue?: string): Promise<QueueDriverJob | null> {
-    // Pop (and reserve) the next job from SQS
+    // Pop (and reserve) the next job from RabbitMQ
     return null;
   }
 
   // Implement size/later/bulk/release/delete/clear/getConnectionName/... as well
 
   getConnectionName(): string {
-    return 'sqs';
+    return 'rabbitmq';
   }
   setConnectionName(name: string): void {}
   getQueue(queue?: string): string {
@@ -4955,7 +5019,7 @@ class SqsDriver implements QueueDriver {
 
 // Register the driver
 const manager = app.make<QueueManager>('queue');
-manager.registerDriver('sqs', (config) => new SqsDriver(config));
+manager.registerDriver('rabbitmq', (config) => new RabbitMqDriver(config));
 ```
 
 ### Job Timeouts & Cancellation
@@ -5879,7 +5943,7 @@ npx orchestr deploy:rollback              # point the project back to the previo
 - ✅ Event Subscribers
 - ✅ Model Lifecycle Events
 - ✅ Event Testing (Fakes & Assertions)
-- ✅ Queue System (Jobs, Chains, Batches, Workers, Redis driver, Unique jobs, Testing fakes)
+- ✅ Queue System (Jobs, Chains, Batches, Workers, Redis & SQS drivers, Unique jobs, Testing fakes)
 - ✅ Shared Redis Manager (named connections, pipelines/transactions/Lua/pub-sub, CommandExecuted events, lost-connection retries)
 - ✅ Log Context (`Context` facade / `context()` helper - async-scoped repository with Laravel's normal + hidden bag operations, one log processor merging context into every record, `scope()` restoration across return/throw/reject, per-request context in the HTTP kernel, and queued-job context hydration + flush)
 - ✅ Cache System (Tags, Locks, Flexible Caching, Redis store, Cache events)

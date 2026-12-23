@@ -180,6 +180,7 @@
   "peerDependencies": {
     "@aws-sdk/client-dynamodb": ">=3.0.0",
     "@aws-sdk/client-s3": ">=3.0.0",
+    "@aws-sdk/client-sqs": ">=3.0.0",
     "@aws-sdk/s3-request-presigner": ">=3.0.0",
     "@faker-js/faker": ">=8.0.0",
     "argon2": ">=0.30.0",
@@ -195,6 +196,9 @@
       "optional": true
     },
     "@aws-sdk/client-s3": {
+      "optional": true
+    },
+    "@aws-sdk/client-sqs": {
       "optional": true
     },
     "@aws-sdk/s3-request-presigner": {
