@@ -719,6 +719,7 @@ export class TemplateCompiler {
     const args = this.requireArgs(afterName, 'error');
     const parts = splitArgs(args);
     const field = parts[0];
+    const bag = parts.length > 1 ? parts.slice(1).join(',').trim() : undefined;
 
     const { nodes: body, terminator } = this.parseNodes(new Set(['else', 'enderror']));
     if (!terminator) {
@@ -730,10 +731,10 @@ export class TemplateCompiler {
       if (!end) {
         throw new ViewParseException('Unclosed @error: missing @enderror');
       }
-      return [{ type: 'error', field, body, else: elseBody }];
+      return [{ type: 'error', field, bag, body, else: elseBody }];
     }
 
-    return [{ type: 'error', field, body }];
+    return [{ type: 'error', field, bag, body }];
   }
 
   private readPhp(afterName: number): Node[] {

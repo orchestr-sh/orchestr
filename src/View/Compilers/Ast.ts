@@ -183,10 +183,12 @@ export interface MethodNode {
   expr: string;
 }
 
-/** `@error('field') ... @enderror`, `$message` available in the body. */
+/** `@error('field', 'bag') ... @enderror`, `$message` available in the body. */
 export interface ErrorNode {
   type: 'error';
   field: string;
+  /** Optional named error bag (Laravel's second @error argument) */
+  bag?: string;
   body: Node[];
   else?: Node[];
 }

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { Validator, type ValidationRules } from '@/Foundation/Http/Validator';
 import { Rule } from '@/Foundation/Http/Rule';
+import { Validator, type ValidationRules } from '@/Foundation/Http/Validator';
 
 describe('Laravel rule coverage', () => {
   it('required_if enforces presence based on other field', async () => {
@@ -12,7 +12,7 @@ describe('Laravel rule coverage', () => {
     const v = new Validator(data, rules);
     const ok = await v.validate();
     expect(ok).toBe(false);
-    expect(v.errors().cc?.length).toBeGreaterThan(0);
+    expect(v.errors().getMessages().cc?.length).toBeGreaterThan(0);
   });
 
   it('starts_with and ends_with validate strings', async () => {

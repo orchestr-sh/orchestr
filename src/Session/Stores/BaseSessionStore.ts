@@ -172,6 +172,29 @@ export abstract class BaseSessionStore implements Store {
   }
 
   /**
+   * Flash an input array as the next request's old input, matching
+   * Laravel: Store::flashInput()
+   */
+  flashInput(input: Record<string, any>): void {
+    this.flash('_old_input', input);
+  }
+
+  /**
+   * Read back the flashed old input - the whole record without a key,
+   * otherwise one (dot-notation) entry with an optional default, matching
+   * Laravel: Store::getOldInput()
+   */
+  getOldInput<T = any>(key: string | null = null, defaultValue?: T): T | Record<string, any> {
+    const input = this.get<Record<string, any>>('_old_input', {});
+
+    if (key === null) {
+      return input ?? {};
+    }
+
+    return Arr.get(input ?? {}, key, defaultValue);
+  }
+
+  /**
    * Keep every flash entry alive for one more request, matching Laravel:
    * Store::reflash()
    */

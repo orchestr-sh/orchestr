@@ -19,6 +19,7 @@
 import type { Translator } from '@/Translation/Translator';
 import { isUploadedFile } from '@/Routing/UploadedFile';
 import { getGlobalApp } from '@/Support/helpers';
+import { MessageBag } from '@/Support/MessageBag';
 import { Replacer } from '@/Translation/Replacer';
 import type { MessageReplacer, RuleContext, RuleDefinition, RuleExtension } from './Rules/Registry';
 import { defaultRegistry } from './Rules/Registry';
@@ -206,7 +207,7 @@ export class Validator {
   private rules: ValidationRules;
   private customMessages: Record<string, string>;
   private customAttributes: Record<string, string>;
-  private errorMessages: Record<string, string[]> = {};
+  private messageBag: MessageBag = new MessageBag();
   private validatedFields: Record<string, any> = {};
 
   /** stopOnFirstFailure flag: abort as soon as any rule fails */
@@ -322,7 +323,7 @@ export class Validator {
    * @returns {Promise<boolean>} True if validation passes
    */
   async validate(): Promise<boolean> {
-    this.errorMessages = {};
+    this.messageBag = new MessageBag();
     this.validatedFields = {};
 
     for (const entry of this.expandFields()) {
@@ -339,7 +340,7 @@ export class Validator {
       await hook(this);
     }
 
-    return Object.keys(this.errorMessages).length === 0;
+    return this.messageBag.isEmpty();
   }
 
   /**
@@ -439,7 +440,7 @@ export class Validator {
 
     // If no errors for this field, add to validated data (excluded fields
     // never make it into validated(), like Laravel)
-    if (!excluded && !ownKey(this.errorMessages, entry.field).exists) {
+    if (!excluded && !ownKey(this.messageBag.getMessages(), entry.field).exists) {
       this.setValidated(entry.field, value);
     }
   }
@@ -912,26 +913,25 @@ export class Validator {
    * `$validator->errors()->add($key, $message)`.
    */
   addError(field: string, message: string): void {
-    if (!ownKey(this.errorMessages, field).exists) {
-      assignOwn(this.errorMessages, field, []);
-    }
-    this.errorMessages[field].push(message);
+    this.messageBag.add(field, message);
   }
 
   /**
-   * Get all error messages
-   * Laravel: $validator->errors()
+   * Get the error messages as a MessageBag - Laravel's
+   * `$validator->errors()`
+   *
+   * @returns {MessageBag}
    */
-  errors(): Record<string, string[]> {
-    return this.errorMessages;
+  errors(): MessageBag {
+    return this.messageBag;
   }
 
   /**
-   * Get the first error message for a field, or all messages joined
+   * Get the first error message for a field
    * Laravel: $errors->first($key)
    */
   first(field: string): string | undefined {
-    return this.errorMessages[field]?.[0];
+    return this.messageBag.getMessages()[field]?.[0];
   }
 
   /**
@@ -939,7 +939,7 @@ export class Validator {
    * Laravel: $validator->fails()
    */
   fails(): boolean {
-    return Object.keys(this.errorMessages).length > 0;
+    return this.messageBag.any();
   }
 
   /**

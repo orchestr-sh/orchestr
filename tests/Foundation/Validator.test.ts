@@ -7,7 +7,7 @@ describe('Validator', () => {
       const v = new Validator({}, { name: 'required' });
       await v.validate();
       expect(v.fails()).toBe(true);
-      expect(v.errors()['name']).toBeDefined();
+      expect(v.errors().getMessages()['name']).toBeDefined();
     });
 
     it('fails for null value', async () => {
@@ -295,7 +295,7 @@ describe('Validator', () => {
       const v = new Validator({ name: 'Jo' }, { name: 'required|string|min:3' });
       await v.validate();
       expect(v.fails()).toBe(true);
-      expect(v.errors()['name']).toBeDefined();
+      expect(v.errors().getMessages()['name']).toBeDefined();
     });
 
     it('validates array format rules', async () => {
@@ -321,13 +321,13 @@ describe('Validator', () => {
     it('uses custom message for specific field rule', async () => {
       const v = new Validator({}, { email: 'required' }, { 'email.required': 'Please provide your email.' });
       await v.validate();
-      expect(v.errors()['email'][0]).toBe('Please provide your email.');
+      expect(v.errors().getMessages()['email'][0]).toBe('Please provide your email.');
     });
 
     it('uses custom message for rule', async () => {
       const v = new Validator({}, { email: 'required' }, { required: 'This field is mandatory.' });
       await v.validate();
-      expect(v.errors()['email'][0]).toBe('This field is mandatory.');
+      expect(v.errors().getMessages()['email'][0]).toBe('This field is mandatory.');
     });
   });
 
@@ -335,7 +335,7 @@ describe('Validator', () => {
     it('uses custom attribute name in messages', async () => {
       const v = new Validator({}, { email_address: 'required' }, {}, { email_address: 'email' });
       await v.validate();
-      expect(v.errors()['email_address'][0]).toContain('email');
+      expect(v.errors().getMessages()['email_address'][0]).toContain('email');
     });
   });
 
@@ -379,7 +379,7 @@ describe('Validator engine extensions', () => {
       const v = new Validator({ tags: ['a'] }, { tags: 'array|min:2' });
       await v.validate();
       expect(v.fails()).toBe(true);
-      expect(v.errors()['tags']).toEqual(['The tags must have at least 2 items.']);
+      expect(v.errors().getMessages()['tags']).toEqual(['The tags must have at least 2 items.']);
 
       const ok = new Validator({ tags: ['a', 'b'] }, { tags: 'array|min:2' });
       expect(await ok.validate()).toBe(true);
@@ -389,7 +389,7 @@ describe('Validator engine extensions', () => {
       const v = new Validator({ tags: ['a', 'b', 'c'] }, { tags: 'array|max:2' });
       await v.validate();
       expect(v.fails()).toBe(true);
-      expect(v.errors()['tags']).toEqual(['The tags may not have more than 2 items.']);
+      expect(v.errors().getMessages()['tags']).toEqual(['The tags may not have more than 2 items.']);
     });
 
     it('size pins the array length', async () => {
@@ -418,7 +418,7 @@ describe('Validator engine extensions', () => {
       const v = new Validator({}, { 'first\\.name': 'required' });
       await v.validate();
       expect(v.fails()).toBe(true);
-      expect(v.errors()['first\\.name']).toBeDefined();
+      expect(v.errors().getMessages()['first\\.name']).toBeDefined();
     });
 
     it('still splits plain dot paths into nested walks', async () => {
@@ -430,7 +430,7 @@ describe('Validator engine extensions', () => {
     it('expands wildcards below escaped segments', async () => {
       const v = new Validator({ 'a.b': ['x', ''] }, { 'a\\.b.*': 'filled' });
       await v.validate();
-      expect(v.errors()['a\\.b.1']).toBeDefined();
+      expect(v.errors().getMessages()['a\\.b.1']).toBeDefined();
     });
   });
 });

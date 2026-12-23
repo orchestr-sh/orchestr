@@ -495,7 +495,8 @@ export class CompilerEngine implements ViewEngine {
 
       case 'error': {
         const field = stringifyValue(this.evaluateExpr(node.field, scope, ''));
-        const message = this.firstErrorMessage(scope, field);
+        const bag = node.bag === undefined ? undefined : stringifyValue(this.evaluateExpr(node.bag, scope, ''));
+        const message = this.firstErrorMessage(scope, field, bag);
         if (message !== null) {
           await this.executeNodes(node.body, childScope(scope, { message, first: message }), frame, buf);
           return;
@@ -976,25 +977,53 @@ export class CompilerEngine implements ViewEngine {
 
   /**
    * Find the first validation message for a field. Accepts the plain
-   * `Record<string, string | string[]>` produced by Validator::errors() as
-   * well as Map-backed and MessageBag-shaped (`first(key)`) containers.
+   * `Record<string, string | string[]>` produced by serialized bags as well
+   * as Map-backed and MessageBag/ViewErrorBag-shaped (`first(key)`)
+   * containers. When a bag name is given (`@error('email', 'register')`),
+   * ViewErrorBag-shaped containers answer from that named bag - unknown
+   * bags are empty, so the block simply does not render.
    */
-  protected firstErrorMessage(scope: Scope, field: string): string | null {
+  protected firstErrorMessage(scope: Scope, field: string, bag?: string): string | null {
     const errors = (scope as Record<string, unknown>).errors;
     if (errors === null || errors === undefined) {
       return null;
     }
 
-    let entry: unknown;
-    if (errors instanceof Map) {
-      entry = errors.get(field);
-    } else if (typeof (errors as any).first === 'function') {
-      entry = (errors as any).first(field);
-    } else if (typeof errors === 'object') {
-      entry = (errors as Record<string, unknown>)[field];
+    let container: unknown = errors;
+    if (bag) {
+      if (typeof (errors as any).getBag === 'function') {
+        container = (errors as any).getBag(bag);
+      } else if (typeof errors === 'object' && !Array.isArray(errors)) {
+        const named = (errors as Record<string, unknown>)[bag];
+        if (named === null || named === undefined) {
+          return null;
+        }
+        container = named;
+      }
     }
 
-    if (entry === null || entry === undefined || entry === false) {
+    let entry: unknown;
+    if (container instanceof Map) {
+      entry = container.get(field);
+    } else if (typeof (container as any).first === 'function') {
+      entry = (container as any).first(field);
+    } else if (typeof container === 'object' && container !== null) {
+      const record = container as Record<string, unknown>;
+      entry = record[field];
+
+      // The serialized ViewErrorBag map ({ name: { field: [...] } }) keeps
+      // its messages under `default` when no bag argument was given
+      if (
+        entry === undefined &&
+        typeof record.default === 'object' &&
+        record.default !== null &&
+        !Array.isArray(record.default)
+      ) {
+        entry = (record.default as Record<string, unknown>)[field];
+      }
+    }
+
+    if (entry === null || entry === undefined || entry === false || entry === '') {
       return null;
     }
     if (Array.isArray(entry)) {

@@ -123,6 +123,19 @@ export interface Store {
   flash(key: string, value?: any): void;
 
   /**
+   * Flash an input array as the next request's old input
+   * Laravel: Store::flashInput($input)
+   */
+  flashInput(input: Record<string, any>): void;
+
+  /**
+   * Read the flashed old input, optionally one dot-notation key with a
+   * default
+   * Laravel: Store::getOldInput($key, $default)
+   */
+  getOldInput<T = any>(key?: string | null, defaultValue?: T): T | Record<string, any>;
+
+  /**
    * Keep the current flash data (old and new) alive for one more request
    * Laravel: Store::reflash()
    */

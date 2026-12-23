@@ -33,7 +33,7 @@ async function errorsFor(data: Record<string, any>, rules: Record<string, string
 
   await validator.validate();
 
-  return validator.errors();
+  return validator.errors().getMessages();
 }
 
 describe('translated validation messages', () => {
@@ -78,7 +78,7 @@ describe('translated validation messages', () => {
 
     await validator.validate();
 
-    expect(validator.errors().email).toEqual(['Mine!']);
+    expect(validator.errors().getMessages().email).toEqual(['Mine!']);
   });
 
   it('selects size-based variants by value type', async () => {
@@ -139,6 +139,8 @@ describe('translated validation messages', () => {
 
     await validator.validate();
 
-    expect(validator.errors()['users.1.email']).toEqual(['The users.1.email field is required (translated).']);
+    expect(validator.errors().getMessages()['users.1.email']).toEqual([
+      'The users.1.email field is required (translated).',
+    ]);
   });
 });

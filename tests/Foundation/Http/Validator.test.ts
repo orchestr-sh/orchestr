@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { Validator, type ValidationRules } from '@/Foundation/Http/Validator';
 import { Rule } from '@/Foundation/Http/Rule';
+import { Validator, type ValidationRules } from '@/Foundation/Http/Validator';
 
 describe('Validator', () => {
   it('validates using string rules', async () => {
@@ -14,7 +14,7 @@ describe('Validator', () => {
     const result = await validator.validate();
     expect(result).toBe(true);
     expect(validator.passes()).toBe(true);
-    expect(validator.errors()).toEqual({});
+    expect(validator.errors().getMessages()).toEqual({});
     expect(validator.validated()).toEqual(data);
   });
 
@@ -28,7 +28,7 @@ describe('Validator', () => {
     const validator = new Validator(data, rules);
     const result = await validator.validate();
     expect(result).toBe(true);
-    expect(validator.errors()).toEqual({});
+    expect(validator.errors().getMessages()).toEqual({});
   });
 
   it('nullable allows null values for other rules', async () => {
@@ -39,7 +39,7 @@ describe('Validator', () => {
     const validator = new Validator(data, rules);
     const result = await validator.validate();
     expect(result).toBe(true);
-    expect(validator.errors()).toEqual({});
+    expect(validator.errors().getMessages()).toEqual({});
     expect(validator.validated()).toEqual({ bio: null });
   });
 
@@ -51,7 +51,7 @@ describe('Validator', () => {
     const validator = new Validator(data, rules);
     const result = await validator.validate();
     expect(result).toBe(true);
-    expect(validator.errors()).toEqual({});
+    expect(validator.errors().getMessages()).toEqual({});
     expect(validator.validated()).toEqual({});
   });
 
@@ -64,7 +64,7 @@ describe('Validator', () => {
     const data2 = { code: 'AB' };
     const v2 = new Validator(data2, rules1);
     expect(await v2.validate()).toBe(false);
-    expect(v2.errors().code?.length).toBeGreaterThan(0);
+    expect(v2.errors().getMessages().code?.length).toBeGreaterThan(0);
 
     const data3 = { qty: 5 };
     const rules3: ValidationRules = { qty: [Rule.size(5)] };

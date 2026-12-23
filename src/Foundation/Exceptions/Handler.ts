@@ -4,6 +4,7 @@ import type { Response } from '@/Routing/Response';
 import type { ResponseObject } from '@/Routing/Responses/ResponseObject';
 import { AuthorizationException } from '@/Auth/Access/AuthorizationException';
 import { ValidationException } from '@/Foundation/Http/ValidationException';
+import { ViewErrorBag } from '@/Support/ViewErrorBag';
 import type { ExceptionDetails, ExceptionRenderer } from './Renderer';
 import { AccessDeniedHttpException } from './AccessDeniedHttpException';
 import { HtmlRenderer } from './HtmlRenderer';
@@ -39,6 +40,13 @@ export class Handler {
    * Laravel: Handler::$dontReport
    */
   protected dontReportList: Array<new (...args: any[]) => Error> = [];
+
+  /**
+   * Input keys kept out of the flashed `_old_input`, so secrets never
+   * come back to the form
+   * Laravel: Handler::$dontFlash
+   */
+  protected static DONT_FLASH: string[] = ['current_password', 'password', 'password_confirmation'];
 
   constructor(app: Application) {
     this.app = app;
@@ -100,6 +108,10 @@ export class Handler {
    * callers stay free to post-process the response.
    */
   render(request: Request, error: unknown): ResponseObject {
+    if (error instanceof ValidationException) {
+      this.flashValidationErrors(request, error);
+    }
+
     const details = this.toDetails(error);
 
     for (const renderer of this.renderers) {
@@ -129,6 +141,29 @@ export class Handler {
   }
 
   /**
+   * Flash a validation failure into the session the way Laravel's
+   * `->withInput()->withErrors($e->errors(), $e->errorBag)` redirect does:
+   * the input (minus password fields, the handler's dontFlash list) goes
+   * under `_old_input`, and the error MessageBag goes into the session's
+   * ViewErrorBag under the exception's bag name. Both are flashed, so
+   * `ageFlashData()` expires them again after the next request. JSON
+   * requests answer with the 422 body alone, like `invalidJson` - no flash.
+   */
+  protected flashValidationErrors(request: Request, exception: ValidationException): void {
+    if (!request.hasSession() || request.expectsJson()) {
+      return;
+    }
+
+    const store = request.session();
+
+    store.flash('_old_input', request.except(Handler.DONT_FLASH));
+
+    const errors = ViewErrorBag.from(store.get('errors'));
+    errors.put(exception.getErrorBag(), exception.errors());
+    store.flash('errors', errors.toPlain());
+  }
+
+  /**
    * Normalise any thrown value into the shared render input: status and
    * headers come from HttpException subclasses (422 ValidationException,
    * 403 AccessDeniedHttpException, 401 AuthenticationException, 404
@@ -145,7 +180,7 @@ export class Handler {
       status,
       message: exception.message || httpStatusText(status),
       headers: http ? http.getHeaders() : {},
-      errors: error instanceof ValidationException ? error.errors() : undefined,
+      errors: error instanceof ValidationException ? error.errors().getMessages() : undefined,
       exception,
       debug: this.app.isDebug(),
     };

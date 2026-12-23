@@ -190,6 +190,8 @@ export {
   session,
   csrf_token,
   csrf_field,
+  errors,
+  old,
   hash,
   encrypt,
   decrypt,
@@ -219,6 +221,10 @@ export { Number } from './Support/Number';
 export { Fluent, fluent } from './Support/Fluent';
 export type { FluentAttributes } from './Support/Fluent';
 export { Once } from './Support/Once';
+export { MessageBag } from './Support/MessageBag';
+export type { MessageBagInput } from './Support/MessageBag';
+export { ViewErrorBag } from './Support/ViewErrorBag';
+export type { ErrorBags } from './Support/ViewErrorBag';
 export { Sleep } from './Support/Sleep';
 export type { SleepDurationLike, SleepExpectation, SleepInterval, SleepLike } from './Support/Sleep';
 export { Timebox } from './Support/Timebox';
@@ -1515,6 +1521,7 @@ export type {
   ViewTranslator,
 } from './View/Engines/CompilerEngine';
 export { TemplateCompiler, ViewParseException } from './View/Compilers/TemplateCompiler';
+export { ShareErrorsFromSession, makeShareErrorsFromSession } from './View/Middleware/ShareErrorsFromSession';
 export { ViewCache } from './View/Compilers/ViewCache';
 export type { TemplateAst } from './View/Compilers/Ast';
 export {

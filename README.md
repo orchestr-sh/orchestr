@@ -3461,8 +3461,12 @@ Once a translator is bound the Validator resolves its defaults from
 const v = Validator.make({ email: '' }, { email: 'required' });
 
 await v.validate();
-v.errors().email; // 'The email address field is required.' - once attributes.ts maps email => 'email address'
+v.errors().first('email'); // 'The email address field is required.' - once attributes.ts maps email => 'email address'
 ```
+
+Errors live in a Laravel `MessageBag` (`v.errors().getMessages()` for the
+plain field map); failed requests flash a `ViewErrorBag` of named bags plus
+old input into the session - see [docs/validation.md](./docs/validation.md).
 
 Constructor-supplied custom messages still win; untranslated rules keep the
 built-in English strings, so validation behaves exactly as before without
