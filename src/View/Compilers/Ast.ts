@@ -154,6 +154,8 @@ export interface StackNode {
 export interface OnceNode {
   type: 'once';
   id: string;
+  /** Explicit `@once('key')` identifier; overrides the generated one. */
+  name?: string;
   body: Node[];
 }
 
@@ -163,6 +165,94 @@ export interface ComponentNode {
   view: string;
   data?: string;
   slots: Array<{ name: string; body: Node[] }>;
+  body: Node[];
+}
+
+/**
+ * Condition of a `block` node. Each kind resolves at render time through an
+ * engine-provided resolver (auth guard, gate, application environment,
+ * session store, log context); `null` marks the `@else` arm.
+ */
+export type BlockTest =
+  | { kind: 'auth'; guest: boolean; guard?: string }
+  | { kind: 'can'; mode: 'can' | 'cannot' | 'canany'; ability: string; args?: string }
+  | { kind: 'env'; environments: string }
+  | { kind: 'session'; key: string; default?: string }
+  | { kind: 'context'; key: string; default?: string };
+
+/**
+ * `@auth/@guest/@can/@cannot/@canany/@env/@production/@session/@context`
+ * blocks. Every branch carries a test (or null for `@else` /
+ * `@elseauth`-style arms resolved to their kind) and renders like an `@if`
+ * chain: the first branch whose test passes wins.
+ */
+export interface BlockNode {
+  type: 'block';
+  /** Opening directive name, used for actionable error messages. */
+  label: string;
+  branches: Array<{ test: BlockTest | null; body: Node[] }>;
+}
+
+/** `@fragment('name', data?) ... @endfragment` - captured, echoable chunk. */
+export interface FragmentNode {
+  type: 'fragment';
+  name: string;
+  data?: string;
+  body: Node[];
+}
+
+/** `@use('Source')` / `@use('Source', 'Alias')` / `@use([...])`. */
+export interface UseNode {
+  type: 'use';
+  entries: Array<{ source: string; alias?: string }>;
+}
+
+/** `@aware(['type' => 'info', 'color'])` inside a component view. */
+export interface AwareNode {
+  type: 'aware';
+  expr: string;
+}
+
+/** `@js(expr)` - JSON encoded for safe embedding in JavaScript contexts. */
+export interface JsNode {
+  type: 'js';
+  expr: string;
+}
+
+/** One attribute of an `<x-name>` tag, classified per Blade's rules. */
+export interface ComponentTagAttribute {
+  /** Final attribute name (keeps `@`/`:` sigils; `::foo` unescapes to `:foo`). */
+  name: string;
+  mode: 'static' | 'bound' | 'bool' | 'interpolate' | 'classList' | 'styleList' | 'attributes';
+  /** static / interpolate-literal text */
+  value?: string;
+  /** bound / classList / styleList / attributes expression source */
+  expr?: string;
+  /** interpolate parts: literal text and `{{ }}` / `{!! !!}` echoes */
+  parts?: Array<{ text?: string; expr?: string; escape?: boolean }>;
+}
+
+/** `<x-slot name="footer" ...>` (or `<x-slot:footer>`) inside a component tag. */
+export interface ComponentSlotNode {
+  /** Static slot name, or null when bound via `:name`. */
+  name: string | null;
+  nameExpr?: string;
+  attrs: ComponentTagAttribute[];
+  body: Node[];
+}
+
+/**
+ * `<x-alert ...>`, `<x-alert ... />` and `<x-dynamic-component ...>` tags.
+ * `name` is the raw tag name (after `x-`), validated at parse time so
+ * dynamic-looking or path-traversing names never reach the resolver.
+ */
+export interface ComponentTagNode {
+  type: 'componentTag';
+  name: string;
+  /** 1-based line of the opening tag, for actionable runtime errors. */
+  line: number;
+  attrs: ComponentTagAttribute[];
+  slots: ComponentSlotNode[];
   body: Node[];
 }
 
@@ -264,6 +354,12 @@ export type Node =
   | StackNode
   | OnceNode
   | ComponentNode
+  | ComponentTagNode
+  | BlockNode
+  | FragmentNode
+  | UseNode
+  | AwareNode
+  | JsNode
   | PropsNode
   | CsrfNode
   | MethodNode

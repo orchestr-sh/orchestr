@@ -82,6 +82,41 @@ export class View {
   }
 
   /**
+   * Get the evaluated contents of a single `@fragment` captured while the
+   * view rendered.
+   * Laravel: $view->fragment('test-fragment')
+   */
+  async fragment(fragment: string): Promise<string> {
+    const { fragments } = await this.renderWithFragments();
+    return fragments[fragment] ?? '';
+  }
+
+  /**
+   * Every `@fragment` captured by a render, keyed by name.
+   * Laravel: $view->fragments()
+   */
+  async fragments(): Promise<Record<string, string>> {
+    return (await this.renderWithFragments()).fragments;
+  }
+
+  /** Render once and keep the captured fragments around. */
+  protected async renderWithFragments(): Promise<{ html: string; fragments: Record<string, string> }> {
+    if (this.factory) {
+      await this.factory.callComposers(this);
+    }
+    const engine = this.engine as {
+      getWithFragments?(
+        path: string,
+        data: Record<string, any>
+      ): Promise<{ html: string; fragments: Record<string, string> }>;
+    };
+    if (typeof engine.getWithFragments === 'function') {
+      return engine.getWithFragments(this.viewPath, this.viewData);
+    }
+    return { html: await this.engine.get(this.viewPath, this.viewData), fragments: {} };
+  }
+
+  /**
    * Allow string coercion (synchronous) — returns the view name for debugging.
    * For the actual HTML, always await render().
    */
