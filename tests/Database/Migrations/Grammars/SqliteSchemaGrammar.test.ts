@@ -406,3 +406,266 @@ describe('SqliteSchemaGrammar vectors', () => {
     expect(() => grammar.compileCreateExtension('vector')).toThrow(/Extensions are only supported by Postgres/);
   });
 });
+
+describe('SqliteSchemaGrammar column types', () => {
+  it('maps the everyday types onto storage classes', () => {
+    const [statement] = grammar.compileCreate(
+      createBlueprint('row', (table) => {
+        table.char('code', 8);
+        table.tinyText('note');
+        table.mediumInteger('mid');
+        table.unsignedMediumInteger('mid_unsigned');
+        table.unsignedInteger('plain_unsigned');
+        table.unsignedSmallInteger('small_unsigned');
+        table.unsignedTinyInteger('tiny_unsigned');
+        table.year('made');
+        table.ipAddress('visitor');
+        table.macAddress('device');
+      })
+    );
+
+    expect(statement).toBe(
+      'CREATE TABLE "row" ("code" VARCHAR(8) NOT NULL, "note" TEXT NOT NULL, "mid" INTEGER NOT NULL, ' +
+        '"mid_unsigned" INTEGER NOT NULL, "plain_unsigned" INTEGER NOT NULL, "small_unsigned" INTEGER NOT NULL, ' +
+        '"tiny_unsigned" INTEGER NOT NULL, "made" INTEGER NOT NULL, "visitor" VARCHAR(45) NOT NULL, ' +
+        '"device" VARCHAR(17) NOT NULL)'
+    );
+  });
+
+  it('folds the counter columns onto the SQLite rowid alias', () => {
+    expect(
+      grammar.compileCreate(
+        createBlueprint('row', (table) => {
+          table.tinyIncrements('tiny_id');
+        })
+      )
+    ).toEqual(['CREATE TABLE "row" ("tiny_id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT)']);
+
+    expect(
+      grammar.compileCreate(
+        createBlueprint('row', (table) => {
+          table.smallIncrements('small_id');
+        })
+      )
+    ).toEqual(['CREATE TABLE "row" ("small_id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT)']);
+
+    expect(
+      grammar.compileCreate(
+        createBlueprint('row', (table) => {
+          table.mediumIncrements('medium_id');
+        })
+      )
+    ).toEqual(['CREATE TABLE "row" ("medium_id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT)']);
+  });
+
+  it('keeps the temporal family on SQLite date and time classes', () => {
+    const [statement] = grammar.compileCreate(
+      createBlueprint('events', (table) => {
+        table.time('plain');
+        table.timeTz('zoned');
+        table.timestampTz('stamp_tz');
+        table.dateTimeTz('moment');
+      })
+    );
+
+    expect(statement).toBe(
+      'CREATE TABLE "events" ("plain" TIME NOT NULL, "zoned" TIME NOT NULL, "stamp_tz" DATETIME NOT NULL, ' +
+        '"moment" DATETIME NOT NULL)'
+    );
+  });
+
+  it('carries spatial columns as SQLite-tolerated geometry names', () => {
+    expect(
+      grammar.compileCreate(
+        createBlueprint('places', (table) => {
+          table.geometry('loc');
+          table.geography('area');
+        })
+      )
+    ).toEqual(['CREATE TABLE "places" ("loc" GEOMETRY NOT NULL, "area" GEOMETRY NOT NULL)']);
+  });
+
+  it('passes a raw column definition through verbatim', () => {
+    expect(
+      grammar.compileCreate(
+        createBlueprint('items', (table) => {
+          table.rawColumn('score', 'DECIMAL(5, 2) DEFAULT 0');
+        })
+      )
+    ).toEqual(['CREATE TABLE "items" ("score" DECIMAL(5, 2) DEFAULT 0 NOT NULL)']);
+  });
+
+  it('refuses types SQLite has no representation for', () => {
+    expect(() =>
+      grammar.compileCreate(
+        createBlueprint('row', (table) => {
+          table.set('flags', ['a', 'b']);
+        })
+      )
+    ).toThrow(/does not support the column type \[set\]/);
+
+    expect(() =>
+      grammar.compileCreate(
+        createBlueprint('row', (table) => {
+          table.computed('size', 'width * height');
+        })
+      )
+    ).toThrow(/requires a type, see the virtualAs \/ storedAs modifiers/);
+  });
+});
+
+describe('SqliteSchemaGrammar column modifiers', () => {
+  it('compiles collations and generated columns after the default', () => {
+    const [statement] = grammar.compileCreate(
+      createBlueprint('users', (table) => {
+        table.string('name').collation('RTRIM').default('anon');
+        table.integer('base');
+        table.integer('doubled').storedAs('base * 2');
+        table.integer('half').virtualAs('base / 2');
+      })
+    );
+
+    expect(statement).toBe(
+      'CREATE TABLE "users" ("name" VARCHAR(255) NOT NULL DEFAULT \'anon\' COLLATE "RTRIM", ' +
+        '"base" INTEGER NOT NULL, "doubled" INTEGER NOT NULL AS (base * 2) STORED, ' +
+        '"half" INTEGER NOT NULL AS (base / 2))'
+    );
+  });
+
+  it('ignores the modifiers SQLite has no statement for', () => {
+    const [statement] = grammar.compileAlter(
+      (() => {
+        const blueprint = new Blueprint('users');
+        blueprint
+          .string('handle')
+          .charset('utf8mb4')
+          .comment('ignored here')
+          .invisible()
+          .after('email')
+          .generatedAs('START WITH 100', true);
+
+        return blueprint;
+      })()
+    );
+
+    expect(statement).toBe('ALTER TABLE "users" ADD COLUMN "handle" VARCHAR(255) NOT NULL');
+  });
+
+  it('rejects a collation name that could carry SQL', () => {
+    expect(() =>
+      grammar.compileCreate(
+        createBlueprint('users', (table) => {
+          table.string('name').collation('RTRIM"; DROP TABLE users;--');
+        })
+      )
+    ).toThrow(/Unsupported identifier/);
+  });
+});
+
+describe('SqliteSchemaGrammar index commands', () => {
+  it('refuses fulltext and spatial indexes it cannot build', () => {
+    expect(() =>
+      grammar.compileCreate(
+        createBlueprint('posts', (table) => {
+          table.text('body');
+          table.fullText('body');
+        })
+      )
+    ).toThrow(/does not support fulltext indexes/);
+
+    expect(() =>
+      grammar.compileCreate(
+        createBlueprint('posts', (table) => {
+          table.geometry('point');
+          table.spatialIndex('point');
+        })
+      )
+    ).toThrow(/does not support spatial indexes/);
+  });
+
+  it('refuses to drop fulltext and spatial keys as well', () => {
+    const fullText = new Blueprint('posts');
+    fullText.dropFullText(['body']);
+
+    const spatial = new Blueprint('posts');
+    spatial.dropSpatialIndex(['point']);
+
+    expect(() => grammar.compileAlter(fullText)).toThrow(/does not support fulltext index removal/);
+    expect(() => grammar.compileAlter(spatial)).toThrow(/does not support spatial index removal/);
+  });
+
+  it('creates an index over a raw expression under its explicit name', () => {
+    const statements = grammar.compileCreate(
+      createBlueprint('users', (table) => {
+        table.string('email');
+        table.rawIndex('LOWER("email")', 'users_email_lower_index');
+      })
+    );
+
+    expect(statements[1]).toBe('CREATE INDEX "users_email_lower_index" ON "users" (LOWER("email"))');
+  });
+});
+
+describe('SqliteSchemaGrammar morphs, identifiers and table operations', () => {
+  it('indexes the polymorphic pair it declares', () => {
+    const statements = grammar.compileCreate(
+      createBlueprint('comments', (table) => {
+        table.id();
+        table.morphs('commentable');
+      })
+    );
+
+    expect(statements).toEqual([
+      'CREATE TABLE "comments" ("id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, ' +
+        '"commentable_type" VARCHAR(255) NOT NULL, "commentable_id" INTEGER NOT NULL)',
+      'CREATE INDEX "comments_commentable_type_commentable_id_index" ON "comments" ("commentable_type", "commentable_id")',
+    ]);
+  });
+
+  it('drops morph pairs and tokens as index and column statements', () => {
+    const blueprint = new Blueprint('comments');
+    blueprint.dropMorphs('commentable');
+    blueprint.dropRememberToken();
+    blueprint.dropTimestampsTz();
+    blueprint.dropSoftDeletesTz();
+
+    expect(grammar.compileAlter(blueprint)).toEqual([
+      'DROP INDEX IF EXISTS "comments_commentable_type_commentable_id_index"',
+      'ALTER TABLE "comments" DROP COLUMN "commentable_type"',
+      'ALTER TABLE "comments" DROP COLUMN "commentable_id"',
+      'ALTER TABLE "comments" DROP COLUMN "remember_token"',
+      'ALTER TABLE "comments" DROP COLUMN "created_at"',
+      'ALTER TABLE "comments" DROP COLUMN "updated_at"',
+      'ALTER TABLE "comments" DROP COLUMN "deleted_at"',
+    ]);
+  });
+
+  it('says so when a constrained foreign id cannot be taken apart', () => {
+    const blueprint = new Blueprint('posts');
+    blueprint.dropConstrainedForeignId('user_id');
+
+    expect(() => grammar.compileAlter(blueprint)).toThrow(/does not support dropping foreign key constraints/);
+  });
+
+  it('creates temporary tables', () => {
+    expect(
+      grammar.compileCreate(
+        createBlueprint('scratch', (table) => {
+          table.id();
+          table.temporary();
+        })
+      )
+    ).toEqual(['CREATE TEMPORARY TABLE "scratch" ("id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT)']);
+  });
+
+  it('renames and drops through blueprint commands', () => {
+    const blueprint = new Blueprint('scratch');
+    blueprint.rename('archive');
+    blueprint.dropIfExists();
+
+    expect(grammar.compileAlter(blueprint)).toEqual([
+      'ALTER TABLE "scratch" RENAME TO "archive"',
+      'DROP TABLE IF EXISTS "scratch"',
+    ]);
+  });
+});

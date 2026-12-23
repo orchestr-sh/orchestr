@@ -8,7 +8,9 @@
  * auto-incrementing key only exists as `INTEGER PRIMARY KEY AUTOINCREMENT`
  * declared on the column, a foreign key can only be written as part of the
  * `CREATE TABLE` statement, and an `ALTER TABLE` statement carries exactly one
- * action.
+ * action. Types the storage classes cannot keep (vectors, MySQL sets) fail
+ * instead of quietly losing their meaning; the ones it can represent as text
+ * (geometry, generated columns) compile to SQLite's own spellings.
  */
 
 import type { Blueprint } from '../Blueprint';
@@ -44,6 +46,15 @@ export class SqliteSchemaGrammar extends SchemaGrammar {
   }
 
   /**
+   * The modifiers SQLite speaks, in the order they follow the column type:
+   * placement and comments mean nothing here, collations and generated
+   * expressions do.
+   */
+  protected columnModifiers(): string[] {
+    return ['Nullable', 'Default', 'Collate', 'VirtualAs', 'StoredAs', 'Increment'];
+  }
+
+  /**
    * SQLite types: everything numeric collapses onto INTEGER and text onto the
    * VARCHAR/TEXT family, because storage classes are affinities, not limits.
    */
@@ -53,15 +64,23 @@ export class SqliteSchemaGrammar extends SchemaGrammar {
       case 'increments':
       case 'bigInteger':
       case 'integer':
+      case 'mediumInteger':
       case 'smallInteger':
       case 'tinyInteger':
       case 'boolean':
+      case 'year':
         return 'INTEGER';
+      case 'char':
       case 'string':
       case 'uuid':
       case 'ulid':
         return this.varcharType(column);
+      case 'ipAddress':
+        return 'VARCHAR(45)';
+      case 'macAddress':
+        return 'VARCHAR(17)';
       case 'text':
+      case 'tinyText':
       case 'mediumText':
       case 'longText':
       case 'json':
@@ -75,14 +94,24 @@ export class SqliteSchemaGrammar extends SchemaGrammar {
       case 'date':
         return 'DATE';
       case 'datetime':
+      case 'dateTimeTz':
       case 'timestamp':
+      case 'timestampTz':
         return 'DATETIME';
+      case 'time':
+      case 'timeTz':
+        return 'TIME';
       case 'binary':
         return 'BLOB';
+      case 'geometry':
+      case 'geography':
+        return 'GEOMETRY';
+      case 'computed':
+        throw new Error('This database driver requires a type, see the virtualAs / storedAs modifiers.');
       default:
-        // `vector` lands here on purpose: SQLite has no vector type to
-        // represent, so a vector schema fails with the driver-unsupported
-        // error instead of quietly storing embeddings as an untyped column.
+        // `vector` and `set` land here on purpose: SQLite has no vector type to
+        // represent and no MySQL set, so the schema fails with the
+        // driver-unsupported error instead of quietly storing an untyped column.
         return this.unsupported(`the column type [${column.type}]`);
     }
   }
@@ -92,6 +121,28 @@ export class SqliteSchemaGrammar extends SchemaGrammar {
    */
   protected compileAutoIncrement(column: ColumnDefinition): string {
     return column.isAutoIncrement ? ' PRIMARY KEY AUTOINCREMENT' : '';
+  }
+
+  /**
+   * A column comparison order SQLite keeps in the definition, after the
+   * default.
+   */
+  protected modifyCollate(column: ColumnDefinition): string {
+    return column.collationValue ? ` COLLATE ${this.wrap(column.collationValue)}` : '';
+  }
+
+  /**
+   * A virtual generated column: the expression runs on read.
+   */
+  protected modifyVirtualAs(column: ColumnDefinition): string {
+    return column.virtualExpr ? ` AS (${column.virtualExpr})` : '';
+  }
+
+  /**
+   * A stored generated column: the expression runs on write and persists.
+   */
+  protected modifyStoredAs(column: ColumnDefinition): string {
+    return column.storedExpr ? ` AS (${column.storedExpr}) STORED` : '';
   }
 
   /**

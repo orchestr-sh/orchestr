@@ -3,12 +3,18 @@
  *
  * The blueprint owns the fluent table definition: which columns and keys are
  * recorded, what the newer helpers register, and how a modification leaves the
- * added-column list. SQL text is asserted in the grammar suites.
+ * added-column list. SQL text is asserted in the grammar suites; the compilation
+ * suite here only pins that `toSql`/`getState` are deterministic and match what
+ * the builder executes.
  */
 
 import { describe, expect, it } from 'vitest';
+import { Connection } from '@/Database/Connection';
 import { Blueprint } from '@/Database/Migrations/Blueprint';
 import { ColumnDefinition } from '@/Database/Migrations/ColumnDefinition';
+import { MySqlSchemaGrammar, SqliteSchemaGrammar } from '@/Database/Migrations/Grammars';
+import { SchemaBuilder } from '@/Database/Migrations/SchemaBuilder';
+import { recordAdapter } from '../Query/support';
 
 function blueprint(table = 'users'): Blueprint {
   return new Blueprint(table);
@@ -274,5 +280,494 @@ describe('Blueprint vector declarations', () => {
       { type: 'dropVectorIndex', columns: ['embedding'] },
       { type: 'dropVectorIndex', name: 'custom_vector_index' },
     ]);
+  });
+});
+
+describe('Blueprint key commands', () => {
+  it('records fulltext, spatial and raw indexes with the matching kinds', () => {
+    const posts = blueprint('posts');
+    posts.fullText('body');
+    posts.spatialIndex(['point']);
+    posts.rawIndex('lower(email)', 'posts_email_lower');
+
+    expect(posts.indexes.map((index) => [index.type, index.name])).toEqual([
+      ['fulltext', undefined],
+      ['spatial', undefined],
+      ['index', 'posts_email_lower'],
+    ]);
+    expect(posts.indexes[0].columns).toEqual(['body']);
+    expect((posts.indexes[2].columns[0] as any).getValue()).toBe('lower(email)');
+  });
+
+  it('refuses a raw index without a name', () => {
+    const posts = blueprint('posts');
+
+    expect(() => posts.rawIndex('lower(email)', undefined as any)).toThrow(/without naming it/);
+  });
+
+  it('records the drops for the new key kinds', () => {
+    const posts = blueprint('posts');
+    posts.dropFullText(['body']);
+    posts.dropSpatialIndex('posts_point_idx');
+
+    expect(posts.commands).toEqual([
+      { type: 'dropFullText', columns: ['body'] },
+      { type: 'dropSpatialIndex', name: 'posts_point_idx' },
+    ]);
+  });
+
+  it('drops a constrained foreign id as a constraint drop followed by a column drop', () => {
+    const posts = blueprint('posts');
+    posts.dropConstrainedForeignId('user_id');
+
+    expect(posts.commands).toEqual([
+      { type: 'dropForeign', columns: ['user_id'] },
+      { type: 'dropColumn', columns: ['user_id'] },
+    ]);
+  });
+});
+
+describe('Blueprint column types', () => {
+  it('records the width, network and spatial columns with their parameters', () => {
+    const row = blueprint('row');
+    row.char('code', 8);
+    row.ipAddress();
+    row.macAddress();
+    row.set('flags', ['a', 'b']);
+    row.year('made');
+    row.geometry('point', 'point', 4326);
+    row.geography('area');
+    row.rawColumn('score', 'DECIMAL(5, 2)');
+    row.computed('size', 'width * height');
+
+    expect(row.columns.map((column) => [column.name, column.type])).toEqual([
+      ['code', 'char'],
+      ['ip_address', 'ipAddress'],
+      ['mac_address', 'macAddress'],
+      ['flags', 'set'],
+      ['made', 'year'],
+      ['point', 'geometry'],
+      ['area', 'geography'],
+      ['score', 'raw'],
+      ['size', 'computed'],
+    ]);
+
+    expect([row.columns[0].length, row.columns[5].subtype, row.columns[5].srid, row.columns[7].definition]).toEqual([
+      8,
+      'point',
+      4326,
+      'DECIMAL(5, 2)',
+    ]);
+    expect(row.columns[8].expression).toBe('width * height');
+  });
+
+  it('makes the small increments unsigned counters keyed to the table', () => {
+    const row = blueprint('row');
+    row.tinyIncrements('tiny_id');
+    row.smallIncrements('small_id');
+    row.mediumIncrements('medium_id');
+
+    expect(
+      row.columns.map((column) => [column.type, column.isUnsigned, column.isAutoIncrement, column.isPrimary])
+    ).toEqual([
+      ['tinyInteger', true, true, true],
+      ['smallInteger', true, true, true],
+      ['mediumInteger', true, true, true],
+    ]);
+  });
+
+  it('adds the timezone-carrying temporal family', () => {
+    const events = blueprint('events');
+    events.timestampTz('stamp', 6);
+    events.timeTz('clock');
+    events.dateTimeTz('moment');
+    events.timestampsTz();
+    events.nullableTimestampsTz();
+
+    expect(events.columns.map((column) => [column.name, column.type, column.precision, column.isNullable])).toEqual([
+      ['stamp', 'timestampTz', 6, false],
+      ['clock', 'timeTz', undefined, false],
+      ['moment', 'dateTimeTz', undefined, false],
+      ['created_at', 'timestampTz', undefined, true],
+      ['updated_at', 'timestampTz', undefined, true],
+      ['created_at', 'timestampTz', undefined, true],
+      ['updated_at', 'timestampTz', undefined, true],
+    ]);
+  });
+
+  it('adds soft deletes as a datetime when asked', () => {
+    const posts = blueprint('posts');
+    posts.softDeletesDatetime();
+    posts.softDeletesTz('archived_at');
+
+    expect(posts.columns.map((column) => [column.name, column.type, column.isNullable])).toEqual([
+      ['deleted_at', 'datetime', true],
+      ['archived_at', 'timestampTz', true],
+    ]);
+  });
+});
+
+describe('Blueprint foreign keys for identifier columns', () => {
+  it('creates a foreignUuid column referencing the parent key', () => {
+    const posts = blueprint('posts');
+    posts.foreignUuid('author_uuid').constrained('users', 'id');
+
+    expect([posts.columns[0].name, posts.columns[0].type, posts.columns[0].isUnsigned]).toEqual([
+      'author_uuid',
+      'uuid',
+      false,
+    ]);
+    expect(posts.foreignKeys[0].referencedColumns).toEqual(['id']);
+  });
+
+  it('creates a fixed-width foreignUlid column', () => {
+    const posts = blueprint('posts');
+    posts.foreignUlid('token_id');
+
+    expect([posts.columns[0].type, posts.columns[0].length, posts.columns[0].isUnsigned]).toEqual(['char', 26, false]);
+  });
+
+  it('creates foreignUlidFor and foreignUuidFor referencing the model key', () => {
+    class Token {
+      getTable() {
+        return 'api_tokens';
+      }
+      getKeyName() {
+        return 'token_id';
+      }
+      getForeignKey() {
+        return 'token_id';
+      }
+    }
+
+    const grants = blueprint('grants');
+    grants.foreignUlidFor(Token);
+
+    expect(grants.columns[0].name).toBe('token_id');
+    expect(grants.foreignKeys[0].referencedTable).toBe('api_tokens');
+    expect(grants.foreignKeys[0].referencedColumns).toEqual(['token_id']);
+    expect(grants.columns[0].type).toBe('char');
+  });
+
+  it('drops the constrained foreign key of a model reference', () => {
+    class Owner {
+      getForeignKey() {
+        return 'owner_id';
+      }
+    }
+
+    const posts = blueprint('posts');
+    posts.dropConstrainedForeignIdFor(Owner);
+
+    expect(posts.commands).toEqual([
+      { type: 'dropForeign', columns: ['owner_id'] },
+      { type: 'dropColumn', columns: ['owner_id'] },
+    ]);
+  });
+});
+
+describe('Blueprint morph variants', () => {
+  it('adds uuid and ulid morphs with their index', () => {
+    const comments = blueprint('comments');
+    comments.uuidMorphs('subject');
+    comments.ulidMorphs('actor');
+    comments.nullableUuidMorphs('optional_subject');
+
+    expect(comments.columns.map((column) => [column.name, column.type, column.isNullable])).toEqual([
+      ['subject_type', 'string', false],
+      ['subject_id', 'uuid', false],
+      ['actor_type', 'string', false],
+      ['actor_id', 'ulid', false],
+      ['optional_subject_type', 'string', true],
+      ['optional_subject_id', 'uuid', true],
+    ]);
+
+    expect(comments.indexes.map((index) => index.columns)).toEqual([
+      ['subject_type', 'subject_id'],
+      ['actor_type', 'actor_id'],
+      ['optional_subject_type', 'optional_subject_id'],
+    ]);
+  });
+
+  it('routes the default morphs through the numeric variant', () => {
+    const comments = blueprint('comments');
+    comments.morphs('commentable');
+    comments.nullableMorphs('authorable');
+    comments.numericMorphs('owner');
+    comments.nullableNumericMorphs('optional_owner');
+
+    expect(comments.columns.map((column) => [column.name, column.type, column.isUnsigned, column.isNullable])).toEqual([
+      ['commentable_type', 'string', false, false],
+      ['commentable_id', 'bigInteger', true, false],
+      ['authorable_type', 'string', false, true],
+      ['authorable_id', 'bigInteger', true, true],
+      ['owner_type', 'string', false, false],
+      ['owner_id', 'bigInteger', true, false],
+      ['optional_owner_type', 'string', false, true],
+      ['optional_owner_id', 'bigInteger', true, true],
+    ]);
+  });
+
+  it('drops the pair and its index together', () => {
+    const comments = blueprint('comments');
+    comments.morphs('commentable');
+    comments.dropMorphs('commentable');
+
+    expect(comments.commands).toEqual([
+      { type: 'dropIndex', columns: ['commentable_type', 'commentable_id'] },
+      { type: 'dropColumn', columns: ['commentable_type', 'commentable_id'] },
+    ]);
+  });
+
+  it('places the pair after a named column when asked', () => {
+    const comments = blueprint('comments');
+    comments.numericMorphs('owner', undefined, 'title');
+
+    expect(comments.columns.map((column) => column.afterColumn)).toEqual(['title', 'owner_type']);
+  });
+});
+
+describe('Blueprint column modifiers', () => {
+  it('stores charset, collation and comments on the definition', () => {
+    const posts = blueprint('posts');
+    const column = posts
+      .string('slug')
+      .charset('utf8mb4')
+      .collation('utf8mb4_bin')
+      .comment('url key')
+      .invisible()
+      .generatedAs('START 100', true)
+      .storedAs('concat(id, name)')
+      .virtualAs('lower(name)');
+
+    expect([
+      column.charsetValue,
+      column.collationValue,
+      column.commentText,
+      column.isInvisible,
+      column.generatedIdentity,
+      column.isAlways,
+      column.storedExpr,
+      column.virtualExpr,
+    ]).toEqual(['utf8mb4', 'utf8mb4_bin', 'url key', true, 'START 100', true, 'concat(id, name)', 'lower(name)']);
+  });
+
+  it('registers fulltext and spatial indexes from the column', () => {
+    const posts = blueprint('posts');
+    posts.text('body').fullText();
+    posts.geometry('point').spatialIndex('points_geo');
+
+    expect(posts.indexes).toEqual([
+      { columns: ['body'], name: undefined, type: 'fulltext' },
+      { columns: ['point'], name: 'points_geo', type: 'spatial' },
+    ]);
+  });
+});
+
+describe('Blueprint table operations', () => {
+  it('records create, rename and drop commands on the table', () => {
+    const users = blueprint('users');
+    users.rename('accounts');
+    users.drop();
+    users.dropIfExists();
+
+    expect(users.commands).toEqual([
+      { type: 'renameTable', to: 'accounts' },
+      { type: 'dropTable' },
+      { type: 'dropIfExistsTable' },
+    ]);
+  });
+
+  it('stores temporary, charset, collation and engine flags', () => {
+    const users = blueprint('users');
+    users.temporary();
+    users.charset('utf8mb4');
+    users.collation('utf8mb4_bin');
+    users.engine('InnoDB');
+
+    expect([users.isTemporary, users.tableCharset, users.tableCollation, users.tableEngine]).toEqual([
+      true,
+      'utf8mb4',
+      'utf8mb4_bin',
+      'InnoDB',
+    ]);
+  });
+});
+
+describe('Blueprint introspection', () => {
+  it('reports columns, commands and the configured prefix', () => {
+    const users = new Blueprint('users', 'app_');
+    users.string('email');
+    users.dropColumn('legacy');
+
+    expect(users.getColumns().map((column) => column.name)).toEqual(['email']);
+    expect(users.getAddedColumns().length).toBe(1);
+    expect(users.getCommands()).toEqual([{ type: 'dropColumn', columns: ['legacy'] }]);
+    expect(users.getPrefix()).toBe('app_');
+  });
+
+  it('exposes a state that reflects exactly what the blueprint will compile', () => {
+    const posts = new Blueprint('posts', 'blog_');
+    posts.id();
+    posts.foreignId('user_id').constrained().cascadeOnDelete();
+    posts.string('title').index();
+    posts.dropColumn('legacy');
+
+    const state = posts.getState();
+
+    expect(state).toMatchObject({
+      table: 'posts',
+      prefix: 'blog_',
+      creating: false,
+      temporary: false,
+    });
+    expect(state.columns.map((column) => column.name)).toEqual(['id', 'user_id', 'title']);
+    expect(state.foreignKeys.map((key) => key.columns)).toEqual([['user_id']]);
+    expect(state.commands.map((command) => command.type)).toEqual(['dropColumn']);
+  });
+
+  it('keeps the state stable across mutations of the blueprint', () => {
+    const posts = blueprint('posts');
+    posts.string('title');
+
+    const snapshot = posts.getState();
+    posts.integer('votes');
+    posts.dropColumn('title');
+
+    expect(snapshot.columns.map((column) => column.name)).toEqual(['title']);
+    expect(snapshot.commands).toEqual([]);
+  });
+});
+
+describe('Blueprint after ordering', () => {
+  it('places every column of the block after the anchor, in declaration order', () => {
+    const users = blueprint();
+    users.string('anchor');
+    users.after('anchor', (table) => {
+      table.string('first_name');
+      table.string('last_name');
+      table.integer('age');
+    });
+
+    expect(users.columns.map((column) => [column.name, column.afterColumn])).toEqual([
+      ['anchor', undefined],
+      ['first_name', 'anchor'],
+      ['last_name', 'first_name'],
+      ['age', 'last_name'],
+    ]);
+  });
+
+  it('leaves columns outside the block untouched', () => {
+    const users = blueprint();
+    users.string('before');
+    users.after('before', (table) => table.string('inside'));
+    users.string('after');
+
+    expect(users.columns.map((column) => column.afterColumn)).toEqual([undefined, 'before', undefined]);
+  });
+
+  it('restores the previous anchor when the block finishes', () => {
+    const users = blueprint();
+    users.after('one', (table) => {
+      table.string('two');
+      table.after('alpha', (inner) => {
+        inner.string('three');
+      });
+      table.string('four');
+    });
+
+    expect(users.columns.map((column) => [column.name, column.afterColumn])).toEqual([
+      ['two', 'one'],
+      ['three', 'alpha'],
+      ['four', 'two'],
+    ]);
+  });
+});
+
+describe('Blueprint compilation', () => {
+  it('toSql is deterministic across grammars and repeated calls', () => {
+    const make = () => {
+      const posts = new Blueprint('posts', 'app_');
+      posts.isCreate = true;
+      posts.id();
+      posts.string('title').comment('headline');
+      posts.text('body');
+      posts.foreignId('user_id').constrained().cascadeOnDelete();
+      posts.index(['title', 'body']);
+      posts.unique('title');
+      return posts;
+    };
+
+    const mysql = new MySqlSchemaGrammar();
+    const sqlite = new SqliteSchemaGrammar();
+
+    const first = make();
+    const second = make();
+
+    expect(first.toSql(mysql)).toEqual(second.toSql(mysql));
+    expect(first.toSql(sqlite)).toEqual(second.toSql(sqlite));
+
+    expect(() => {
+      for (let index = 0; index < 5; index++) {
+        first.toSql(mysql);
+        first.toSql(sqlite);
+      }
+    }).not.toThrow();
+  });
+
+  it('toSql follows create or alter based on the isCreate flag', () => {
+    const grammar = new SqliteSchemaGrammar();
+
+    const posts = new Blueprint('posts');
+    posts.string('title');
+
+    expect(posts.toSql(grammar)).toEqual(['ALTER TABLE "posts" ADD COLUMN "title" VARCHAR(255) NOT NULL']);
+
+    posts.isCreate = true;
+
+    expect(posts.toSql(grammar)).toEqual(['CREATE TABLE "posts" ("title" VARCHAR(255) NOT NULL)']);
+  });
+
+  it('build runs exactly the statements toSql returns', async () => {
+    const grammar = new SqliteSchemaGrammar();
+
+    const executed: string[] = [];
+    const connection = {
+      query: async (sql: string) => {
+        executed.push(sql);
+      },
+      select: async () => [],
+    };
+
+    const posts = new Blueprint('posts');
+    posts.isCreate = true;
+    posts.id();
+    posts.string('email').unique();
+    posts.index('email', 'custom_email_index');
+
+    const expected = posts.toSql(grammar);
+    await posts.build(grammar, connection);
+
+    expect(executed).toEqual(expected);
+    expect(executed).toEqual([
+      'CREATE TABLE "posts" ("id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, "email" VARCHAR(255) NOT NULL)',
+      'CREATE UNIQUE INDEX "posts_email_unique" ON "posts" ("email")',
+      'CREATE INDEX "custom_email_index" ON "posts" ("email")',
+    ]);
+  });
+
+  it('toSql matches the statements the schema builder executes', async () => {
+    const { adapter, queries } = recordAdapter();
+    const schema = new SchemaBuilder(new Connection(adapter, { driver: 'mysql', database: 'db' }));
+
+    let compiled: string[] = [];
+    await schema.create('posts', (table) => {
+      table.id();
+      table.string('title');
+      table.index('title');
+      compiled = table.toSql(schema.getGrammar());
+    });
+
+    expect(queries.map((query) => query.sql)).toEqual(compiled);
   });
 });

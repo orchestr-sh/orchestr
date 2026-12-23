@@ -28,25 +28,30 @@ export class SchemaBuilder implements Schema {
   }
 
   /**
+   * The configured table prefix blueprints are created with.
+   */
+  getPrefix(): string {
+    return String(this.connection.getConfig()?.prefix ?? '');
+  }
+
+  /**
    * Create a new table
    */
   async create(tableName: string, callback: (table: Blueprint) => void): Promise<void> {
-    const blueprint = new Blueprint(tableName);
-    blueprint.isCreate = true;
+    const blueprint = this.newBlueprint(tableName, true);
     callback(blueprint);
 
-    await this.execute(this.grammar.compileCreate(blueprint));
+    await blueprint.build(this.grammar, this.connection);
   }
 
   /**
    * Modify an existing table
    */
   async table(tableName: string, callback: (table: Blueprint) => void): Promise<void> {
-    const blueprint = new Blueprint(tableName);
-    blueprint.isCreate = false;
+    const blueprint = this.newBlueprint(tableName, false);
     callback(blueprint);
 
-    await this.execute(this.grammar.compileAlter(blueprint));
+    await blueprint.build(this.grammar, this.connection);
   }
 
   /**
@@ -138,6 +143,18 @@ export class SchemaBuilder implements Schema {
     // A dialect whose toggle is session scoped runs the whole span on one pinned
     // connection; the others need nothing beyond the statements themselves.
     return this.grammar.requiresPinnedSessionForConstraintToggle() ? this.connection.transaction(run) : run();
+  }
+
+  /**
+   * A blueprint for this connection's table prefix, ready for a create or an
+   * alter. `Blueprint::toSql()` is what the builder executes, so the compiled
+   * statements and the ones a caller inspects are one and the same list.
+   */
+  protected newBlueprint(tableName: string, isCreate: boolean): Blueprint {
+    const blueprint = new Blueprint(tableName, this.getPrefix());
+    blueprint.isCreate = isCreate;
+
+    return blueprint;
   }
 
   /**
