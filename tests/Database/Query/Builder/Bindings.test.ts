@@ -49,8 +49,11 @@ describe('Query Builder binding order', () => {
       select: [1],
       join: [],
       where: [2, 'ada'],
+      group: [],
       having: [3],
       order: [],
+      union: [],
+      unionOrder: [],
     });
 
     expect(builder.getBindings()).toEqual([1, 2, 'ada', 3]);

@@ -339,7 +339,7 @@ export { ProcessServiceProvider } from './Process/ProcessServiceProvider';
 // Database
 export { DatabaseManager } from './Database/DatabaseManager';
 export { Connection } from './Database/Connection';
-export { Builder as QueryBuilder } from './Database/Query/Builder';
+export { Builder as QueryBuilder, QueryHaltedAfterDump } from './Database/Query/Builder';
 export { Expression, raw } from './Database/Query/Expression';
 export {
   QueryGrammar,
@@ -815,12 +815,17 @@ export type {
   WhereOperator,
   OrderDirection,
   JoinType,
+  LockMode,
+  DateWhereType,
+  FullTextOptions,
+  IndexHint,
   VectorInput,
   Arrayable,
   WhereClause,
   JoinClause,
   OrderByClause,
   HavingClause,
+  UnionClause,
 } from './Database/Contracts/QueryBuilderInterface';
 export type { BindingClause } from './Database/Query/Builder';
 export type { QueryState } from './Database/Query/Grammars';

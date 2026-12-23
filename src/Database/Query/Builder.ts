@@ -6,21 +6,26 @@
  * The builder owns query state and the fluent API only. Compiling that state
  * into SQL is the grammar's job, so a new driver means a new grammar, not a new
  * branch in here. Bindings are collected per clause (`select`, `join`, `where`,
- * `having`, `order`) and flattened in SQL order, which keeps raw select
- * expressions and raw where clauses bound in the order they appear in the
- * statement.
+ * `group`, `having`, `order`, `union`, `unionOrder`) and flattened in SQL
+ * order, which keeps raw expressions, sub-selects and every where family bound
+ * in the order they appear in the statement.
  */
 
 import { DatabaseAdapter } from '@/Database/Contracts/DatabaseAdapter';
 import { EMBEDDING_RESOLVER_BINDING, EmbeddingResolver } from '@/Database/Contracts/EmbeddingResolver';
 import {
   Arrayable,
+  DateWhereType,
+  FullTextOptions,
+  IndexHint,
+  JoinType,
+  LockMode,
   QueryBuilderInterface,
   SubSelect,
+  UnionClause,
   VectorInput,
   WhereOperator,
   OrderDirection,
-  JoinType,
   HavingClause,
   WhereClause,
   JoinClause,
@@ -35,13 +40,62 @@ import { isListOperator, QueryGrammar, type QueryState, type UpsertEntry } from 
  * The clause a binding belongs to. Flattened in this order so bindings always
  * line up with the placeholders their clause produced.
  */
-export type BindingClause = 'select' | 'join' | 'where' | 'having' | 'order';
+export type { BindingClause } from '@/Database/Contracts/QueryBuilderInterface';
+import type { BindingClause } from '@/Database/Contracts/QueryBuilderInterface';
+
+/**
+ * The callback form of a nested where group.
+ */
+type WhereCallback = (query: Builder) => void;
+
+/**
+ * A sub-select argument: an already-built query, anything that hands over SQL
+ * and bindings, or the raw SQL itself.
+ */
+type SubSelectInput = SubSelect | string | ((query: Builder) => void);
+
+/**
+ * What the debug halting helpers raise in place of Laravel's `dd()` process
+ * exit: a library cannot exit the process from a query call without taking
+ * every open handle down with it, so execution stops by unwinding instead.
+ */
+export class QueryHaltedAfterDump extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'QueryHaltedAfterDump';
+  }
+}
 
 /**
  * Order the binding groups are flattened in: the order the clauses appear in
  * the compiled statement.
  */
-const BINDING_ORDER: BindingClause[] = ['select', 'join', 'where', 'having', 'order'];
+const BINDING_ORDER: BindingClause[] = ['select', 'join', 'where', 'group', 'having', 'order', 'union', 'unionOrder'];
+
+/**
+ * Operators a clause accepts as its comparison. Anything else passed where an
+ * operator belongs is treated as the value instead - the shorthand Laravel's
+ * `where('a', 'b')` and `whereDate('a', 'b')` both rely on.
+ */
+const COMPARISON_OPERATORS = new Set([
+  '=',
+  '<',
+  '>',
+  '<=',
+  '>=',
+  '<>',
+  '!=',
+  'like',
+  'not like',
+  'ilike',
+  'not ilike',
+  'in',
+  'not in',
+  'between',
+  'not between',
+  'is null',
+  'is not null',
+]);
 
 /**
  * Validate a vector's components and hand back the single parameter the driver
@@ -165,6 +219,22 @@ export function upsertEntries(update: string[] | Record<string, any> | UpsertEnt
   return Object.entries(update);
 }
 
+/**
+ * Whether a value is a raw SQL expression the grammar passes through.
+ */
+function isExpressionValue(value: unknown): value is Expression {
+  return (
+    typeof value === 'object' && value !== null && typeof (value as { getValue?: unknown }).getValue === 'function'
+  );
+}
+
+/**
+ * The raw text of an expression or string.
+ */
+function expressionText(value: string | Expression): string {
+  return isExpressionValue(value) ? value.getValue() : value;
+}
+
 export class Builder<T = any> implements QueryBuilderInterface<T> {
   protected _columns: (string | Expression)[] = ['*'];
   protected _distinct: boolean = false;
@@ -172,14 +242,28 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   protected _wheres: WhereClause[] = [];
   protected _joins: JoinClause[] = [];
   protected _orders: OrderByClause[] = [];
-  protected _groups: string[] = [];
+  protected _groups: (string | Expression)[] = [];
   protected _havings: HavingClause[] = [];
   protected _limit?: number;
   protected _offset?: number;
   protected _returning?: string[];
-  protected _lock?: 'update' | 'share';
+  protected _lock?: LockMode;
+  protected _unions: UnionClause[] = [];
+  protected _unionOrders: OrderByClause[] = [];
+  protected _unionLimit?: number;
+  protected _unionOffset?: number;
+  protected _indexHint?: IndexHint;
   protected _useWritePdo: boolean = false;
-  protected _bindings: Record<BindingClause, any[]> = { select: [], join: [], where: [], having: [], order: [] };
+  protected _bindings: Record<BindingClause, any[]> = {
+    select: [],
+    join: [],
+    where: [],
+    group: [],
+    having: [],
+    order: [],
+    union: [],
+    unionOrder: [],
+  };
 
   constructor(
     protected adapter: DatabaseAdapter,
@@ -229,6 +313,30 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   }
 
   /**
+   * Select a sub-query as a named column
+   *
+   * The sub-select's bindings join the select group at the point the column is
+   * added, which is where its placeholder lands in the statement.
+   * Laravel: Query\Builder::selectSub()
+   */
+  selectSub(sub: SubSelectInput, as: string): this {
+    const [sql, bindings] = this.createSub(sub);
+
+    return this.selectRaw(`(${sql}) as ${this.grammar.wrap(as)}`, bindings);
+  }
+
+  /**
+   * Select a raw expression under an alias
+   *
+   * Unlike `selectRaw`, the expression arrives as a value the grammar wraps
+   * into the select list rather than as statement text with its own bindings.
+   * Laravel: Query\Builder::selectExpression()
+   */
+  selectExpression(expression: string | Expression, as: string): this {
+    return this.selectRaw(`(${expressionText(expression)}) as ${this.grammar.wrap(as)}`);
+  }
+
+  /**
    * Select a column's distance to a vector as an extra column
    *
    * The alias defaults to `<column>_distance`, mirroring Laravel. The vector is
@@ -261,17 +369,203 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   }
 
   /**
-   * Add a basic where clause
+   * Tell the planner to run this query through one index
+   * Laravel: Query\Builder::forceIndex()
    */
-  where(column: string, operator?: WhereOperator | any, value?: any): this {
-    return this.addWhere('and', column, operator, value, arguments.length);
+  forceIndex(index: string | string[]): this {
+    return this.addIndexHint('force', index);
+  }
+
+  /**
+   * Suggest an index to the planner
+   * Laravel: Query\Builder::useIndex()
+   */
+  useIndex(index: string | string[]): this {
+    return this.addIndexHint('use', index);
+  }
+
+  /**
+   * Tell the planner to leave an index alone
+   * Laravel: Query\Builder::ignoreIndex()
+   */
+  ignoreIndex(index: string | string[]): this {
+    return this.addIndexHint('ignore', index);
+  }
+
+  protected addIndexHint(type: IndexHint['type'], index: string | string[]): this {
+    const names = Array.isArray(index) ? index.map((name) => String(name).trim()) : [String(index).trim()];
+
+    if (names.length === 0 || names.some((name) => name === '')) {
+      throw new Error('An index hint needs at least one index name.');
+    }
+
+    this._indexHint = { type, index: names.join(', ') };
+
+    return this;
+  }
+
+  /**
+   * Add a basic where clause
+   *
+   * Beyond the `where(column, value)` shorthand, a callback opens a nested
+   * group and a map adds one equality per entry.
+   */
+  where(
+    column: string | Expression | Record<string, any> | WhereCallback,
+    operator?: WhereOperator | any,
+    value?: any,
+    boolean: 'and' | 'or' = 'and'
+  ): this {
+    if (typeof column === 'function') {
+      return this.whereNested(column as WhereCallback, boolean);
+    }
+
+    if (typeof column === 'object' && column !== null && !isExpressionValue(column)) {
+      return this.addArrayOfWheres(column as Record<string, any>, boolean);
+    }
+
+    return this.addWhere(boolean, column as string | Expression, operator, value, arguments.length);
   }
 
   /**
    * Add an "or where" clause
    */
-  orWhere(column: string, operator?: WhereOperator | any, value?: any): this {
-    return this.addWhere('or', column, operator, value, arguments.length);
+  orWhere(
+    column: string | Expression | Record<string, any> | WhereCallback,
+    operator?: WhereOperator | any,
+    value?: any
+  ): this {
+    if (typeof column === 'function') {
+      return this.whereNested(column as WhereCallback, 'or');
+    }
+
+    if (typeof column === 'object' && column !== null && !isExpressionValue(column)) {
+      return this.addArrayOfWheres(column as Record<string, any>, 'or');
+    }
+
+    return this.addWhere('or', column as string | Expression, operator, value, arguments.length);
+  }
+
+  /**
+   * Add a nested where group: `(a = ? OR b = ?)`
+   * Laravel: Query\Builder::whereNested()
+   */
+  whereNested(callback: WhereCallback, boolean: 'and' | 'or' = 'and'): this {
+    const nested = new Builder(this.adapter, this.grammar);
+    callback(nested);
+
+    return this.addNestedWhere(nested, boolean, false);
+  }
+
+  /**
+   * Negate a clause, or a whole nested group
+   *
+   * `whereNot('a', '=', 1)` reads `NOT "a" = ?`; a callback reads
+   * `NOT (group)` - the negated-group half of the where family.
+   * Laravel: Query\Builder::whereNot()
+   */
+  whereNot(column: string | WhereCallback, operator?: any, value?: any, boolean: 'and' | 'or' = 'and'): this {
+    if (typeof column === 'function') {
+      const nested = new Builder(this.adapter, this.grammar);
+      column(nested);
+
+      return this.addNestedWhere(nested, boolean, true);
+    }
+
+    return this.addWhereNot(boolean, column, operator, value, arguments.length);
+  }
+
+  /**
+   * Add an "or where" negated clause or group
+   */
+  orWhereNot(column: string | WhereCallback, operator?: any, value?: any): this {
+    if (typeof column === 'function') {
+      return this.whereNot(column, undefined, undefined, 'or');
+    }
+
+    return this.addWhereNot('or', column, operator, value, arguments.length);
+  }
+
+  /**
+   * One negated clause: `NOT column op value`, with NULL compared through
+   * `IS NOT NULL` the way a negated equality against NULL must be.
+   */
+  protected addWhereNot(boolean: 'and' | 'or', column: string, operator: any, value: any, argCount: number): this {
+    if (argCount === 2) {
+      value = operator;
+      operator = '=';
+    }
+
+    if (value === null || value === undefined) {
+      this._wheres.push({ column, operator: 'is not null', value: null, boolean });
+
+      return this;
+    }
+
+    this._wheres.push({ column, operator, value, boolean, not: true });
+
+    if (!isExpressionValue(value)) {
+      this.addBinding(value, 'where');
+    }
+
+    return this;
+  }
+
+  /**
+   * Require every one of the columns to match the comparison
+   * Laravel: Query\Builder::whereAll()
+   */
+  whereAll(columns: string[], operator?: any, value?: any, boolean: 'and' | 'or' = 'and'): this {
+    const [op, val] = this.prepareValueAndOperator(operator, value, arguments.length === 2);
+
+    return this.addColumnsWhere(columns, op, val, boolean, false, 'and');
+  }
+
+  /**
+   * Add an "or where" match-all group
+   */
+  orWhereAll(columns: string[], operator?: any, value?: any): this {
+    const [op, val] = this.prepareValueAndOperator(operator, value, arguments.length === 2);
+
+    return this.whereAll(columns, op, val, 'or');
+  }
+
+  /**
+   * Require at least one of the columns to match the comparison
+   * Laravel: Query\Builder::whereAny()
+   */
+  whereAny(columns: string[], operator?: any, value?: any, boolean: 'and' | 'or' = 'and'): this {
+    const [op, val] = this.prepareValueAndOperator(operator, value, arguments.length === 2);
+
+    return this.addColumnsWhere(columns, op, val, boolean, false, 'or');
+  }
+
+  /**
+   * Add an "or where" match-any group
+   */
+  orWhereAny(columns: string[], operator?: any, value?: any): this {
+    const [op, val] = this.prepareValueAndOperator(operator, value, arguments.length === 2);
+
+    return this.whereAny(columns, op, val, 'or');
+  }
+
+  /**
+   * Require none of the columns to match the comparison
+   * Laravel: Query\Builder::whereNone()
+   */
+  whereNone(columns: string[], operator?: any, value?: any, boolean: 'and' | 'or' = 'and'): this {
+    const [op, val] = this.prepareValueAndOperator(operator, value, arguments.length === 2);
+
+    return this.addColumnsWhere(columns, op, val, boolean, true, 'or');
+  }
+
+  /**
+   * Add an "or where" match-none group
+   */
+  orWhereNone(columns: string[], operator?: any, value?: any): this {
+    const [op, val] = this.prepareValueAndOperator(operator, value, arguments.length === 2);
+
+    return this.whereNone(columns, op, val, 'or');
   }
 
   /**
@@ -296,15 +590,24 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   }
 
   /**
+   * Add an "or where not in" clause
+   */
+  orWhereNotIn(column: string, values: any[]): this {
+    return this.whereNotIn(column, values, 'or');
+  }
+
+  /**
    * Add a where null clause
    */
-  whereNull(column: string): this {
-    this._wheres.push({
-      column,
-      operator: 'is null',
-      value: null,
-      boolean: 'and',
-    });
+  whereNull(column: string | string[], boolean: 'and' | 'or' = 'and'): this {
+    for (const one of Array.isArray(column) ? column : [column]) {
+      this._wheres.push({
+        column: one,
+        operator: 'is null',
+        value: null,
+        boolean,
+      });
+    }
 
     return this;
   }
@@ -312,22 +615,548 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   /**
    * Add a where not null clause
    */
-  whereNotNull(column: string): this {
+  whereNotNull(column: string | string[], boolean: 'and' | 'or' = 'and'): this {
+    for (const one of Array.isArray(column) ? column : [column]) {
+      this._wheres.push({
+        column: one,
+        operator: 'is not null',
+        value: null,
+        boolean,
+      });
+    }
+
+    return this;
+  }
+
+  /**
+   * Add an "or where null" clause
+   */
+  orWhereNull(column: string): this {
+    return this.whereNull(column, 'or');
+  }
+
+  /**
+   * Add an "or where not null" clause
+   */
+  orWhereNotNull(column: string): this {
+    return this.whereNotNull(column, 'or');
+  }
+
+  /**
+   * Add a where between clause
+   */
+  whereBetween(column: string, values: [any, any], boolean: 'and' | 'or' = 'and', not: boolean = false): this {
+    return this.addWhereClause(boolean, column, not ? 'not between' : 'between', values);
+  }
+
+  /**
+   * Add a where not between clause
+   */
+  whereNotBetween(column: string, values: [any, any], boolean: 'and' | 'or' = 'and'): this {
+    return this.whereBetween(column, values, boolean, true);
+  }
+
+  /**
+   * Add an "or where between" clause
+   */
+  orWhereBetween(column: string, values: [any, any]): this {
+    return this.whereBetween(column, values, 'or');
+  }
+
+  /**
+   * Add an "or where not between" clause
+   */
+  orWhereNotBetween(column: string, values: [any, any]): this {
+    return this.whereNotBetween(column, values, 'or');
+  }
+
+  /**
+   * Require a column to fall between two other columns
+   *
+   * Nothing is bound: all three sides are identifiers the grammar wraps.
+   * Laravel: Query\Builder::whereBetweenColumns()
+   */
+  whereBetweenColumns(
+    column: string,
+    values: [string, string],
+    boolean: 'and' | 'or' = 'and',
+    not: boolean = false
+  ): this {
     this._wheres.push({
       column,
-      operator: 'is not null',
+      operator: not ? 'not between columns' : 'between columns',
       value: null,
-      boolean: 'and',
+      boolean,
+      range: values,
     });
 
     return this;
   }
 
   /**
-   * Add a where between clause
+   * Require a column to fall outside two other columns
    */
-  whereBetween(column: string, values: [any, any]): this {
-    return this.addWhereClause('and', column, 'between', values);
+  whereNotBetweenColumns(column: string, values: [string, string], boolean: 'and' | 'or' = 'and'): this {
+    return this.whereBetweenColumns(column, values, boolean, true);
+  }
+
+  /**
+   * Add an "or where" clause comparing a column with two other columns
+   */
+  orWhereBetweenColumns(column: string, values: [string, string]): this {
+    return this.whereBetweenColumns(column, values, 'or');
+  }
+
+  /**
+   * Add an "or where" clause keeping a column outside two other columns
+   */
+  orWhereNotBetweenColumns(column: string, values: [string, string]): this {
+    return this.whereBetweenColumns(column, values, 'or', true);
+  }
+
+  /**
+   * Require a value to fall between two columns
+   *
+   * The mirror of `whereBetweenColumns()`: the value is the one binding, the
+   * bounds are identifiers.
+   * Laravel: Query\Builder::whereValueBetween()
+   */
+  whereValueBetween(value: any, columns: [string, string], boolean: 'and' | 'or' = 'and', not = false): this {
+    this._wheres.push({
+      column: '',
+      operator: not ? 'value not between' : 'value between',
+      value,
+      boolean,
+      range: columns,
+    });
+
+    if (!isExpressionValue(value)) {
+      this.addBinding(value, 'where');
+    }
+
+    return this;
+  }
+
+  /**
+   * Require a value to fall outside two columns
+   */
+  whereValueNotBetween(value: any, columns: [string, string], boolean: 'and' | 'or' = 'and'): this {
+    return this.whereValueBetween(value, columns, boolean, true);
+  }
+
+  /**
+   * Add an "or where" clause putting a value between two columns
+   */
+  orWhereValueBetween(value: any, columns: [string, string]): this {
+    return this.whereValueBetween(value, columns, 'or');
+  }
+
+  /**
+   * Add an "or where" clause putting a value outside two columns
+   */
+  orWhereValueNotBetween(value: any, columns: [string, string]): this {
+    return this.whereValueBetween(value, columns, 'or', true);
+  }
+
+  /**
+   * Add a like clause, case-sensitive or not
+   *
+   * What "case-sensitive" means is the grammar's call: `GLOB`, `LIKE BINARY`,
+   * or the plain `LIKE` - and a dialect without a case-sensitive form throws
+   * rather than quietly matching the wrong rows.
+   * Laravel: Query\Builder::whereLike()
+   */
+  whereLike(
+    column: string,
+    value: any,
+    caseSensitive: boolean = false,
+    boolean: 'and' | 'or' = 'and',
+    not = false
+  ): this {
+    this._wheres.push({
+      column,
+      operator: not ? 'not like' : 'like',
+      value,
+      boolean,
+      caseSensitive,
+    });
+
+    if (!isExpressionValue(value)) {
+      this.addBinding(this.grammar.prepareWhereLikeBinding(value, caseSensitive), 'where');
+    }
+
+    return this;
+  }
+
+  /**
+   * Add an "or where" like clause
+   */
+  orWhereLike(column: string, value: any, caseSensitive: boolean = false): this {
+    return this.whereLike(column, value, caseSensitive, 'or');
+  }
+
+  /**
+   * Add a not-like clause, case-sensitive or not
+   */
+  whereNotLike(column: string, value: any, caseSensitive: boolean = false, boolean: 'and' | 'or' = 'and'): this {
+    return this.whereLike(column, value, caseSensitive, boolean, true);
+  }
+
+  /**
+   * Add an "or where" not-like clause
+   */
+  orWhereNotLike(column: string, value: any, caseSensitive: boolean = false): this {
+    return this.whereNotLike(column, value, caseSensitive, 'or');
+  }
+
+  /**
+   * Compare a column with a value without NULL ever failing the match
+   *
+   * `NULL IS NOT DISTINCT FROM NULL` is true where `=` would answer neither -
+   * each grammar spells the comparison with its own operator.
+   * Laravel: Query\Builder::whereNullSafeEquals()
+   */
+  whereNullSafeEquals(column: string, value: any, boolean: 'and' | 'or' = 'and'): this {
+    this._wheres.push({ column, operator: 'null safe equals', value, boolean });
+
+    if (!isExpressionValue(value)) {
+      this.addBinding(value, 'where');
+    }
+
+    return this;
+  }
+
+  /**
+   * Add an "or where" null-safe equality clause
+   */
+  orWhereNullSafeEquals(column: string, value: any): this {
+    return this.whereNullSafeEquals(column, value, 'or');
+  }
+
+  /**
+   * Add a where clause over an inlined list of integers
+   *
+   * The values are validated as integers and written into the statement, so a
+   * long id list costs no bindings at all.
+   * Laravel: Query\Builder::whereIntegerInRaw()
+   */
+  whereIntegerInRaw(column: string, values: any[], boolean: 'and' | 'or' = 'and', not = false): this {
+    this._wheres.push({
+      column,
+      operator: not ? 'not in raw' : 'in raw',
+      value: this.integerValues(values, not ? 'whereIntegerNotInRaw' : 'whereIntegerInRaw'),
+      boolean,
+    });
+
+    return this;
+  }
+
+  /**
+   * Add an "or where" integer-in-raw clause
+   */
+  orWhereIntegerInRaw(column: string, values: any[]): this {
+    return this.whereIntegerInRaw(column, values, 'or');
+  }
+
+  /**
+   * Add a where clause keeping the column off an inlined list of integers
+   */
+  whereIntegerNotInRaw(column: string, values: any[], boolean: 'and' | 'or' = 'and'): this {
+    return this.whereIntegerInRaw(column, values, boolean, true);
+  }
+
+  /**
+   * Add an "or where" integer-not-in-raw clause
+   */
+  orWhereIntegerNotInRaw(column: string, values: any[]): this {
+    return this.whereIntegerNotInRaw(column, values, 'or');
+  }
+
+  /**
+   * Compare a row of columns against a row of values
+   *
+   * `(a, b) = (1, 2)` as one clause, with every value bound in order.
+   * Laravel: Query\Builder::whereRowValues()
+   */
+  whereRowValues(columns: string[], operator: string, values: any[], boolean: 'and' | 'or' = 'and'): this {
+    if (columns.length !== values.length) {
+      throw new Error('The number of columns must match the number of values');
+    }
+
+    if (!COMPARISON_OPERATORS.has(String(operator).trim().toLowerCase())) {
+      throw new Error('Invalid operator passed to whereRowValues method.');
+    }
+
+    this._wheres.push({
+      column: '',
+      operator: 'row values',
+      value: values,
+      boolean,
+      columns,
+      comparison: operator,
+    });
+
+    this.addBindings(
+      values.filter((value) => !isExpressionValue(value)),
+      'where'
+    );
+
+    return this;
+  }
+
+  /**
+   * Add an "or where" row-values clause
+   */
+  orWhereRowValues(columns: string[], operator: string, values: any[]): this {
+    return this.whereRowValues(columns, operator, values, 'or');
+  }
+
+  /**
+   * Compare a column's date part with a value
+   * Laravel: Query\Builder::whereDate()
+   */
+  whereDate(column: string, operator?: any, value?: any, boolean: 'and' | 'or' = 'and'): this {
+    return this.addDateWhere('date', column, operator, value, boolean, arguments.length);
+  }
+
+  /**
+   * Add an "or where" date clause
+   */
+  orWhereDate(column: string, operator?: any, value?: any): this {
+    return this.whereDate(column, operator, value, 'or');
+  }
+
+  /**
+   * Compare a column's time part with a value
+   */
+  whereTime(column: string, operator?: any, value?: any, boolean: 'and' | 'or' = 'and'): this {
+    return this.addDateWhere('time', column, operator, value, boolean, arguments.length);
+  }
+
+  /**
+   * Add an "or where" time clause
+   */
+  orWhereTime(column: string, operator?: any, value?: any): this {
+    return this.whereTime(column, operator, value, 'or');
+  }
+
+  /**
+   * Compare a column's day of the month with a value
+   */
+  whereDay(column: string, operator?: any, value?: any, boolean: 'and' | 'or' = 'and'): this {
+    return this.addDateWhere('day', column, operator, value, boolean, arguments.length);
+  }
+
+  /**
+   * Add an "or where" day clause
+   */
+  orWhereDay(column: string, operator?: any, value?: any): this {
+    return this.whereDay(column, operator, value, 'or');
+  }
+
+  /**
+   * Compare a column's month with a value
+   */
+  whereMonth(column: string, operator?: any, value?: any, boolean: 'and' | 'or' = 'and'): this {
+    return this.addDateWhere('month', column, operator, value, boolean, arguments.length);
+  }
+
+  /**
+   * Add an "or where" month clause
+   */
+  orWhereMonth(column: string, operator?: any, value?: any): this {
+    return this.whereMonth(column, operator, value, 'or');
+  }
+
+  /**
+   * Compare a column's year with a value
+   */
+  whereYear(column: string, operator?: any, value?: any, boolean: 'and' | 'or' = 'and'): this {
+    return this.addDateWhere('year', column, operator, value, boolean, arguments.length);
+  }
+
+  /**
+   * Add an "or where" year clause
+   */
+  orWhereYear(column: string, operator?: any, value?: any): this {
+    return this.whereYear(column, operator, value, 'or');
+  }
+
+  /**
+   * Require a JSON column to contain a value
+   *
+   * The value is prepared the way the dialect's JSON functions want it; a
+   * `column->path` target narrows the check to one document position.
+   * Laravel: Query\Builder::whereJsonContains()
+   */
+  whereJsonContains(column: string, value: any, boolean: 'and' | 'or' = 'and', not = false): this {
+    this._wheres.push({ column, operator: 'json contains', value, boolean, not });
+
+    if (!isExpressionValue(value)) {
+      this.addBinding(this.grammar.prepareBindingForJsonContains(value), 'where');
+    }
+
+    return this;
+  }
+
+  /**
+   * Add an "or where" JSON-contains clause
+   */
+  orWhereJsonContains(column: string, value: any): this {
+    return this.whereJsonContains(column, value, 'or');
+  }
+
+  /**
+   * Require a JSON column not to contain a value
+   */
+  whereJsonDoesntContain(column: string, value: any, boolean: 'and' | 'or' = 'and'): this {
+    return this.whereJsonContains(column, value, boolean, true);
+  }
+
+  /**
+   * Add an "or where" JSON-does-not-contain clause
+   */
+  orWhereJsonDoesntContain(column: string, value: any): this {
+    return this.whereJsonDoesntContain(column, value, 'or');
+  }
+
+  /**
+   * Require a JSON column to share an element (or a scalar) with the given
+   * value
+   *
+   * The value always travels as JSON text so the dialect's array comparison can
+   * read it, whatever the driver calls its overlap check.
+   * Laravel: Query\Builder::whereJsonOverlaps()
+   */
+  whereJsonOverlaps(column: string, value: any, boolean: 'and' | 'or' = 'and', not = false): this {
+    this._wheres.push({ column, operator: 'json overlaps', value, boolean, not });
+
+    if (!isExpressionValue(value)) {
+      this.addBinding(JSON.stringify(value), 'where');
+    }
+
+    return this;
+  }
+
+  /**
+   * Add an "or where" JSON-overlaps clause
+   */
+  orWhereJsonOverlaps(column: string, value: any): this {
+    return this.whereJsonOverlaps(column, value, 'or');
+  }
+
+  /**
+   * Require a JSON column to share nothing with the given value
+   */
+  whereJsonDoesntOverlap(column: string, value: any, boolean: 'and' | 'or' = 'and'): this {
+    return this.whereJsonOverlaps(column, value, boolean, true);
+  }
+
+  /**
+   * Add an "or where" JSON-does-not-overlap clause
+   */
+  orWhereJsonDoesntOverlap(column: string, value: any): this {
+    return this.whereJsonDoesntOverlap(column, value, 'or');
+  }
+
+  /**
+   * Require a JSON column to carry a key (or array index)
+   *
+   * Nothing is bound: the path lives inside the clause.
+   * Laravel: Query\Builder::whereJsonContainsKey()
+   */
+  whereJsonContainsKey(column: string, boolean: 'and' | 'or' = 'and', not = false): this {
+    this._wheres.push({ column, operator: 'json contains key', value: null, boolean, not });
+
+    return this;
+  }
+
+  /**
+   * Add an "or where" JSON-contains-key clause
+   */
+  orWhereJsonContainsKey(column: string): this {
+    return this.whereJsonContainsKey(column, 'or');
+  }
+
+  /**
+   * Require a JSON column to lack a key (or array index)
+   */
+  whereJsonDoesntContainKey(column: string, boolean: 'and' | 'or' = 'and'): this {
+    return this.whereJsonContainsKey(column, boolean, true);
+  }
+
+  /**
+   * Add an "or where" JSON-does-not-contain-key clause
+   */
+  orWhereJsonDoesntContainKey(column: string): this {
+    return this.whereJsonDoesntContainKey(column, 'or');
+  }
+
+  /**
+   * Compare the length of a JSON array with a number
+   * Laravel: Query\Builder::whereJsonLength()
+   */
+  whereJsonLength(column: string, operator: any, value?: any, boolean: 'and' | 'or' = 'and'): this {
+    let [op, val] = this.prepareValueAndOperator(operator, value, arguments.length === 2);
+
+    if (!COMPARISON_OPERATORS.has(String(op).trim().toLowerCase())) {
+      [val, op] = [op, '='];
+    }
+
+    const length = typeof val === 'number' ? val : Number(val);
+
+    if (!Number.isFinite(length)) {
+      throw new Error(`Non-numeric value passed to whereJsonLength method: [${String(val)}].`);
+    }
+
+    this._wheres.push({ column, operator: 'json length', value: Math.trunc(length), boolean, comparison: op });
+    this.addBinding(Math.trunc(length), 'where');
+
+    return this;
+  }
+
+  /**
+   * Add an "or where" JSON-length clause
+   */
+  orWhereJsonLength(column: string, operator: any, value?: any): this {
+    return this.whereJsonLength(column, operator, value, 'or');
+  }
+
+  /**
+   * Match rows through the driver's full-text index
+   *
+   * Options are the grammar's: MySQL reads `mode` and `expanded`, PostgreSQL
+   * reads `language`, `mode` and `vector`. A driver without full-text search
+   * throws when the statement compiles.
+   * Laravel: Query\Builder::whereFullText()
+   */
+  whereFullText(
+    columns: string | string[],
+    value: any,
+    options: FullTextOptions = {},
+    boolean: 'and' | 'or' = 'and'
+  ): this {
+    this._wheres.push({
+      column: '',
+      operator: 'fulltext',
+      value,
+      boolean,
+      columns: Array.isArray(columns) ? columns : [columns],
+      options,
+    });
+
+    if (!isExpressionValue(value)) {
+      this.addBinding(value, 'where');
+    }
+
+    return this;
+  }
+
+  /**
+   * Add an "or where" full-text clause
+   */
+  orWhereFullText(columns: string | string[], value: any, options: FullTextOptions = {}): this {
+    return this.whereFullText(columns, value, options, 'or');
   }
 
   /**
@@ -344,6 +1173,13 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
     this.addBindings(bindings, 'where');
 
     return this;
+  }
+
+  /**
+   * Add an "or where" raw clause
+   */
+  orWhereRaw(sql: string, bindings: any[] = []): this {
+    return this.whereRaw(sql, bindings, 'or');
   }
 
   /**
@@ -369,7 +1205,7 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   }
 
   /**
-   * Add a where clause keeping only rows closer to the vector than
+   * Add a where clause keeping only rows a vector is closer to than
    * `maxDistance`
    */
   whereVectorDistanceLessThan(
@@ -397,21 +1233,34 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
    *
    * The comparison side is never bound: both halves are identifiers the
    * grammar wraps, which is what lets a sub-select refer back to the row the
-   * outer query is looking at.
+   * outer query is looking at. A map compares several pairs at once.
    */
-  whereColumn(first: string, operator?: any, second?: any, boolean: 'and' | 'or' = 'and'): this {
+  whereColumn(
+    first: string | Record<string, string>,
+    operator?: any,
+    second?: any,
+    boolean: 'and' | 'or' = 'and'
+  ): this {
+    if (typeof first === 'object' && first !== null) {
+      const pairs = Object.entries(first).map(([left, right]) => [left, '=', right] as [string, string, string]);
+
+      return this.addNested(
+        pairs.map(([left, op, right]) => this.columnClause(left, op, right, 'and')),
+        boolean
+      );
+    }
+
     if (arguments.length === 2) {
       second = operator;
       operator = '=';
     }
 
-    this._wheres.push({
-      column: first,
-      operator: operator as string,
-      value: second,
-      boolean,
-      compare: 'column',
-    });
+    if (second === undefined) {
+      second = operator;
+      operator = '=';
+    }
+
+    this._wheres.push(this.columnClause(first, operator, second, boolean));
 
     return this;
   }
@@ -419,7 +1268,11 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   /**
    * Add an "or where" clause comparing two columns
    */
-  orWhereColumn(first: string, operator?: any, second?: any): this {
+  orWhereColumn(first: string | Record<string, string>, operator?: any, second?: any): this {
+    if (typeof first === 'object' && first !== null) {
+      return this.whereColumn(first, undefined, undefined, 'or');
+    }
+
     if (arguments.length === 2) {
       return this.whereColumn(first, '=', operator, 'or');
     }
@@ -428,20 +1281,34 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   }
 
   /**
+   * One column-to-column comparison clause.
+   */
+  protected columnClause(first: string, operator: any, second: any, boolean: 'and' | 'or'): WhereClause {
+    if (!COMPARISON_OPERATORS.has(String(operator).trim().toLowerCase())) {
+      second = operator;
+      operator = '=';
+    }
+
+    return { column: first, operator, value: second, boolean, compare: 'column' };
+  }
+
+  /**
    * Add a where clause keeping only rows a sub-select matches
    *
    * The sub-select's bindings join this clause's own place in the where list,
    * so the flattened bindings always line up with the compiled statement.
    */
-  whereExists(sub: SubSelect, boolean: 'and' | 'or' = 'and', not: boolean = false): this {
+  whereExists(sub: SubSelectInput, boolean: 'and' | 'or' = 'and', not: boolean = false): this {
+    const [sql, bindings] = this.createSub(sub);
+
     this._wheres.push({
-      column: new Expression(sub.toSql()),
+      column: new Expression(sql),
       operator: not ? 'not exists' : 'exists',
       value: null,
       boolean,
     });
 
-    this.addBindings(sub.getBindings(), 'where');
+    this.addBindings(bindings, 'where');
 
     return this;
   }
@@ -449,15 +1316,22 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   /**
    * Add a where clause keeping only rows a sub-select matches no result for
    */
-  whereNotExists(sub: SubSelect, boolean: 'and' | 'or' = 'and'): this {
+  whereNotExists(sub: SubSelectInput, boolean: 'and' | 'or' = 'and'): this {
     return this.whereExists(sub, boolean, true);
   }
 
   /**
    * Add an "or where" clause for a sub-select existence check
    */
-  orWhereExists(sub: SubSelect, not: boolean = false): this {
+  orWhereExists(sub: SubSelectInput, not: boolean = false): this {
     return this.whereExists(sub, 'or', not);
+  }
+
+  /**
+   * Add an "or where not exists" clause
+   */
+  orWhereNotExists(sub: SubSelectInput): this {
+    return this.whereNotExists(sub, 'or');
   }
 
   /**
@@ -466,17 +1340,19 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
    * `where` cannot take an expression column, and the sub-select's bindings
    * have to precede the compared value; this keeps both orders straight.
    */
-  whereSub(sub: SubSelect, operator: string, value: any, boolean: 'and' | 'or' = 'and'): this {
+  whereSub(sub: SubSelectInput, operator: string, value: any, boolean: 'and' | 'or' = 'and'): this {
+    const [sql, bindings] = this.createSub(sub);
+
     this._wheres.push({
-      column: new Expression(`(${sub.toSql()})`),
+      column: new Expression(`(${sql})`),
       operator,
       value,
       boolean,
     });
 
-    this.addBindings(sub.getBindings(), 'where');
+    this.addBindings(bindings, 'where');
 
-    if (value !== undefined) {
+    if (value !== undefined && !isExpressionValue(value)) {
       this.addBinding(value, 'where');
     }
 
@@ -485,30 +1361,215 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
 
   /**
    * Add a join clause
+   *
+   * `join(table, a, b)` compares two columns with `=`; the operator is only
+   * spelled out when a fourth argument names the right-hand column.
    */
-  join(table: string, first: string, operator: string = '=', second?: string): this {
+  join(table: string, first: string, operator?: string, second?: string): this {
     return this.addJoin('inner', table, first, operator, second);
   }
 
   /**
    * Add a left join clause
    */
-  leftJoin(table: string, first: string, operator: string = '=', second?: string): this {
+  leftJoin(table: string, first: string, operator?: string, second?: string): this {
     return this.addJoin('left', table, first, operator, second);
   }
 
   /**
    * Add a right join clause
    */
-  rightJoin(table: string, first: string, operator: string = '=', second?: string): this {
+  rightJoin(table: string, first: string, operator?: string, second?: string): this {
     return this.addJoin('right', table, first, operator, second);
+  }
+
+  /**
+   * Add a cross join, plain or with a condition
+   *
+   * A bare cross join is the cartesian product; a condition rides on it the
+   * way MySQL and SQLite accept one.
+   * Laravel: Query\Builder::crossJoin()
+   */
+  crossJoin(table: string, first?: string, operator?: string, second?: string): this {
+    if (first === undefined) {
+      this._joins.push({ type: 'cross', table, first: '', operator: '=', second: undefined });
+
+      return this;
+    }
+
+    return this.addJoin('cross', table, first, operator, second);
+  }
+
+  /**
+   * Join a sub-select under an alias
+   *
+   * The sub-select becomes the join target as `(select ...) as "alias"`, and
+   * its bindings join the join group ahead of this clause's own condition.
+   * Laravel: Query\Builder::joinSub()
+   */
+  joinSub(
+    sub: SubSelectInput,
+    as: string,
+    first: string,
+    operator?: any,
+    second?: string,
+    type: JoinType = 'inner'
+  ): this {
+    const [sql, bindings] = this.createSub(sub);
+
+    this.addBindings(bindings, 'join');
+
+    return this.addJoin(type, new Expression(`(${sql}) as ${this.grammar.wrapTable(as)}`), first, operator, second);
+  }
+
+  /**
+   * Left-join a sub-select under an alias
+   */
+  leftJoinSub(sub: SubSelectInput, as: string, first: string, operator?: any, second?: string): this {
+    return this.joinSub(sub, as, first, operator, second, 'left');
+  }
+
+  /**
+   * Right-join a sub-select under an alias
+   */
+  rightJoinSub(sub: SubSelectInput, as: string, first: string, operator?: any, second?: string): this {
+    return this.joinSub(sub, as, first, operator, second, 'right');
+  }
+
+  /**
+   * Cross-join a sub-select under an alias
+   */
+  crossJoinSub(sub: SubSelectInput, as: string): this {
+    const [sql, bindings] = this.createSub(sub);
+
+    this.addBindings(bindings, 'join');
+    this._joins.push({
+      type: 'cross',
+      table: new Expression(`(${sql}) as ${this.grammar.wrapTable(as)}`),
+      first: '',
+      operator: '=',
+      second: undefined,
+    });
+
+    return this;
+  }
+
+  /**
+   * Add a join whose condition compares against a bound value
+   *
+   * This is `join()` with the right-hand side moved into the join bindings -
+   * `on "a" = ?` rather than `on "a" = "b"`.
+   * Laravel: Query\Builder::joinWhere()
+   */
+  joinWhere(table: string, first: string, operator: string, second: any, type: JoinType = 'inner'): this {
+    this._joins.push({ type, table, first, operator, second, where: true });
+
+    if (!isExpressionValue(second)) {
+      this.addBinding(second, 'join');
+    }
+
+    return this;
+  }
+
+  /**
+   * Add a join whose condition is a nested group
+   *
+   * The callback builder's where clauses all become join conditions, grouped
+   * exactly the way a nested where group would.
+   */
+  joinNested(table: string, callback: WhereCallback, type: JoinType = 'inner', boolean: 'and' | 'or' = 'and'): this {
+    const nested = new Builder(this.adapter, this.grammar);
+    callback(nested);
+
+    const clauses = nested.getWheres();
+
+    if (clauses.length === 0) {
+      return this;
+    }
+
+    this._joins.push({ type, table, first: '', operator: '=', second: undefined });
+    this._wheres.push({
+      column: '',
+      operator: 'nested',
+      value: null,
+      boolean,
+      clauses: clauses.map((clause) => ({ ...clause })),
+    });
+    this.addBindings(nested.getRawBindings().where, 'where');
+
+    return this;
+  }
+
+  /**
+   * Join a sub-select laterally, so it can reference earlier tables
+   *
+   * A dialect without lateral derived tables throws when the statement
+   * compiles, rather than emitting SQL the server would reject.
+   * Laravel: Query\Builder::joinLateral()
+   */
+  joinLateral(sub: SubSelectInput, as: string, type: 'inner' | 'left' = 'inner'): this {
+    const [sql, bindings] = this.createSub(sub);
+
+    this.addBindings(bindings, 'join');
+    this._joins.push({
+      type,
+      table: new Expression(`(${sql}) as ${this.grammar.wrapTable(as)}`),
+      first: '',
+      operator: '=',
+      second: undefined,
+      lateral: true,
+    });
+
+    return this;
+  }
+
+  /**
+   * Left-join a sub-select laterally
+   */
+  leftJoinLateral(sub: SubSelectInput, as: string): this {
+    return this.joinLateral(sub, as, 'left');
   }
 
   /**
    * Add an order by clause
    */
   orderBy(column: string, direction: OrderDirection = 'asc'): this {
-    this._orders.push({ column, direction });
+    return this.pushOrder({ column, direction });
+  }
+
+  /**
+   * Add a descending order by clause
+   * Laravel: Query\Builder::orderByDesc()
+   */
+  orderByDesc(column: string): this {
+    return this.orderBy(column, 'desc');
+  }
+
+  /**
+   * Add a raw order by expression
+   *
+   * Raw orders carry their own bindings and never spell a direction; on a
+   * compound select they order the whole union, not just the base leg.
+   * Laravel: Query\Builder::orderByRaw()
+   */
+  orderByRaw(sql: string, bindings: any[] = []): this {
+    this.pushOrder({ column: new Expression(sql), direction: 'asc', raw: true });
+    this.addBindings(bindings, this.orderBindingClause());
+
+    return this;
+  }
+
+  /**
+   * Order rows by their vector column's distance to the given vector, nearest
+   * first.
+   *
+   * The ordering is an expression, so the vector arrives through the order
+   * bindings rather than the statement text, exactly like every other bound
+   * clause.
+   */
+  orderByVectorDistance(column: string, vector: VectorInput): this {
+    this.addVectorDistanceOrder(column, this.vectorBinding(column, vector));
+
     return this;
   }
 
@@ -527,15 +1588,33 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   }
 
   /**
-   * Order rows by their vector column's distance to the given vector, nearest
-   * first.
+   * Order rows at random
    *
-   * The ordering is an expression, so the vector arrives through the order
-   * bindings rather than the statement text, exactly like every other bound
-   * clause.
+   * MySQL takes a numeric seed and makes the shuffle reproducible; other
+   * dialects ignore it.
+   * Laravel: Query\Builder::inRandomOrder()
    */
-  orderByVectorDistance(column: string, vector: VectorInput): this {
-    this.addVectorDistanceOrder(column, this.vectorBinding(column, vector));
+  inRandomOrder(seed: string | number = ''): this {
+    return this.orderByRaw(this.grammar.compileRandom(seed));
+  }
+
+  /**
+   * Order rows by where they fall in the given list of values, pushing rows
+   * outside the list behind all the ones inside it.
+   * Laravel: Query\Builder::inOrderOf()
+   */
+  inOrderOf(column: string, values: any[]): this {
+    const list = Array.isArray(values) ? values : ((values as any as Arrayable<any>)?.toArray?.() ?? []);
+
+    if (list.length === 0) {
+      return this;
+    }
+
+    this.pushOrder({ column, direction: 'asc', operator: 'in order of', values: list });
+    this.addBindings(
+      list.filter((value) => !isExpressionValue(value)),
+      this.orderBindingClause()
+    );
 
     return this;
   }
@@ -549,17 +1628,36 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   }
 
   /**
+   * Add a raw group by expression
+   *
+   * Grouping by an expression is why the group bindings have their own clause
+   * group: their placeholders sit after the where bindings and before having.
+   * Laravel: Query\Builder::groupByRaw()
+   */
+  groupByRaw(sql: string, bindings: any[] = []): this {
+    this._groups.push(new Expression(sql));
+    this.addBindings(bindings, 'group');
+
+    return this;
+  }
+
+  /**
    * Add a having clause
    */
-  having(column: string, operator?: string, value?: any): this {
+  having(column: string | Expression, operator?: string, value?: any, boolean: 'and' | 'or' = 'and'): this {
     if (arguments.length === 2) {
       value = operator;
       operator = '=';
     }
 
-    this._havings.push({ column, operator: operator as string, value });
+    if (isExpressionValue(column)) {
+      this._havings.push({ column, operator: 'raw', value: null, boolean });
+      return this;
+    }
 
-    if (value !== undefined) {
+    this._havings.push({ column, operator: operator as string, value, boolean });
+
+    if (value !== undefined && !isExpressionValue(value)) {
       this.addBinding(value, 'having');
     }
 
@@ -567,10 +1665,148 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   }
 
   /**
+   * Add an "or having" clause
+   */
+  orHaving(column: string | Expression, operator?: string, value?: any): this {
+    if (arguments.length === 2) {
+      return this.having(column, '=', operator, 'or');
+    }
+
+    return this.having(column, operator, value, 'or');
+  }
+
+  /**
+   * Add a raw having clause
+   * Laravel: Query\Builder::havingRaw()
+   */
+  havingRaw(sql: string, bindings: any[] = [], boolean: 'and' | 'or' = 'and'): this {
+    this._havings.push({ column: new Expression(sql), operator: 'raw', value: null, boolean });
+    this.addBindings(bindings, 'having');
+
+    return this;
+  }
+
+  /**
+   * Add an "or having" raw clause
+   */
+  orHavingRaw(sql: string, bindings: any[] = []): this {
+    return this.havingRaw(sql, bindings, 'or');
+  }
+
+  /**
+   * Require an aggregate to fall between two values
+   * Laravel: Query\Builder::havingBetween()
+   */
+  havingBetween(
+    column: string | Expression,
+    values: [any, any],
+    boolean: 'and' | 'or' = 'and',
+    not: boolean = false
+  ): this {
+    this._havings.push({
+      column,
+      operator: not ? 'not between' : 'between',
+      value: null,
+      boolean,
+      values,
+    });
+    this.addBindings(values, 'having');
+
+    return this;
+  }
+
+  /**
+   * Require an aggregate to fall outside two values
+   */
+  havingNotBetween(column: string | Expression, values: [any, any], boolean: 'and' | 'or' = 'and'): this {
+    return this.havingBetween(column, values, boolean, true);
+  }
+
+  /**
+   * Add an "or having" between clause
+   */
+  orHavingBetween(column: string | Expression, values: [any, any]): this {
+    return this.havingBetween(column, values, 'or');
+  }
+
+  /**
+   * Add an "or having" not-between clause
+   */
+  orHavingNotBetween(column: string | Expression, values: [any, any]): this {
+    return this.havingNotBetween(column, values, 'or');
+  }
+
+  /**
+   * Require an aggregate to be null
+   * Laravel: Query\Builder::havingNull()
+   */
+  havingNull(column: string | Expression, boolean: 'and' | 'or' = 'and'): this {
+    this._havings.push({ column, operator: 'is null', value: null, boolean });
+
+    return this;
+  }
+
+  /**
+   * Require an aggregate not to be null
+   */
+  havingNotNull(column: string | Expression, boolean: 'and' | 'or' = 'and'): this {
+    this._havings.push({ column, operator: 'is not null', value: null, boolean });
+
+    return this;
+  }
+
+  /**
+   * Add an "or having" null clause
+   */
+  orHavingNull(column: string | Expression): this {
+    return this.havingNull(column, 'or');
+  }
+
+  /**
+   * Add an "or having" not-null clause
+   */
+  orHavingNotNull(column: string | Expression): this {
+    return this.havingNotNull(column, 'or');
+  }
+
+  /**
+   * Combine the query with another select
+   *
+   * The unioned query is stored already compiled; its bindings join the union
+   * group, which flattens after every base-query group. Ordering, limiting and
+   * pagination declared from here on apply to the whole compound select, not
+   * to the base leg.
+   * Laravel: Query\Builder::union()
+   */
+  union(query: SubSelectInput, all = false): this {
+    const [sql, bindings] = this.createSub(query);
+
+    this._unions.push({ query: new Expression(sql), all });
+    this.addBindings(bindings, 'union');
+
+    return this;
+  }
+
+  /**
+   * Combine the query with another select, keeping duplicate rows
+   * Laravel: Query\Builder::unionAll()
+   */
+  unionAll(query: SubSelectInput): this {
+    return this.union(query, true);
+  }
+
+  /**
    * Set the limit
+   *
+   * On a compound select the limit belongs to the whole union.
    */
   limit(value: number): this {
-    this._limit = value;
+    if (this._unions.length > 0) {
+      this._unionLimit = value;
+    } else {
+      this._limit = value;
+    }
+
     return this;
   }
 
@@ -583,9 +1819,16 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
 
   /**
    * Set the offset
+   *
+   * On a compound select the offset belongs to the whole union.
    */
   offset(value: number): this {
-    this._offset = value;
+    if (this._unions.length > 0) {
+      this._unionOffset = value;
+    } else {
+      this._offset = value;
+    }
+
     return this;
   }
 
@@ -650,12 +1893,37 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   }
 
   /**
+   * Lock the rows the statement reads
+   *
+   * The mode names the intent; each grammar compiles the modes its engine
+   * actually has (SQLite locks whole transactions, so it compiles none of
+   * them). A locked read always belongs to the write connection.
+   * Laravel: Builder::lock()
+   */
+  lock(value: LockMode | boolean = 'update'): this {
+    this._lock = typeof value === 'boolean' ? (value ? 'update' : 'share') : value;
+    this._useWritePdo = true;
+
+    return this;
+  }
+
+  /**
    * Lock the selected rows for an update statement
    * Laravel: Builder::lockForUpdate()
    */
   lockForUpdate(): this {
-    this._lock = 'update';
-    return this;
+    return this.lock('update');
+  }
+
+  /**
+   * Lock the selected rows without blocking key updates
+   *
+   * Only PostgreSQL has this mode; every other engine's nearest equivalent -
+   * or, on SQLite, its silence - comes from the grammar.
+   * Laravel: Builder::lockForNoKeyUpdate()
+   */
+  lockForNoKeyUpdate(): this {
+    return this.lock(this.grammar.getNoKeyUpdateLock());
   }
 
   /**
@@ -663,8 +1931,7 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
    * Laravel: Builder::sharedLock()
    */
   sharedLock(): this {
-    this._lock = 'share';
-    return this;
+    return this.lock('share');
   }
 
   /**
@@ -688,17 +1955,35 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   }
 
   /**
+   * Get the where clauses of the query
+   */
+  getWheres(): WhereClause[] {
+    return [...this._wheres];
+  }
+
+  /**
    * Clear the query's orders, optionally ordering by one fresh column
    * Laravel: Builder::reorder()
    */
   reorder(column?: string, direction: OrderDirection = 'asc'): this {
     this._orders = [];
+    this._unionOrders = [];
+    this.setBindings([], 'order');
+    this.setBindings([], 'unionOrder');
 
     if (column !== undefined && column !== null) {
       this.orderBy(column, direction);
     }
 
     return this;
+  }
+
+  /**
+   * Clear the query's orders and sort one column descending
+   * Laravel: Builder::reorderDesc()
+   */
+  reorderDesc(column: string): this {
+    return this.reorder(column, 'desc');
   }
 
   /**
@@ -775,6 +2060,31 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   }
 
   /**
+   * Get the single value a raw expression computes on the server
+   *
+   * The expression takes the whole select list - not a column appended to the
+   * caller's one - and the first value of the row answers, mirroring Laravel's
+   * `(array) first()` cast.
+   * Laravel: Builder::rawValue()
+   */
+  async rawValue(expression: string | Expression, bindings: any[] = []): Promise<any> {
+    const probe = this.cloneWithout(['columns']);
+
+    probe._columns = [new Expression(expressionText(expression))];
+    probe.addBindings(bindings, 'select');
+
+    const result = await probe.limit(1).first();
+
+    if (!result) {
+      return null;
+    }
+
+    const values = Object.values(result as Record<string, any>);
+
+    return values.length > 0 ? values[0] : null;
+  }
+
+  /**
    * Get an array of column values
    */
   async pluck(column: string): Promise<any[]> {
@@ -843,6 +2153,19 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
     this.setBindings(previousSelectBindings, 'select');
 
     return result ? (result as any)['aggregate'] : null;
+  }
+
+  /**
+   * Ask the driver how it would run this query
+   *
+   * The plan comes back as the driver's own rows; a dialect without `EXPLAIN`
+   * refuses instead of the statement failing at the server.
+   * Laravel: Concerns\ExplainsQueries::explain()
+   */
+  async explain(): Promise<any[]> {
+    await this.resolveVectors();
+
+    return await this.adapter.select(this.grammar.compileExplain(this.toQueryState()), this.getBindings());
   }
 
   /**
@@ -1021,6 +2344,41 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
     const key = this.grammar.generatedKeyColumn(this.toQueryState(), sequence);
 
     return rows.length > 0 ? (rows[0][key] ?? null) : null;
+  }
+
+  /**
+   * Insert the rows a select produces
+   *
+   * The column list names what the select's columns feed; the select's own
+   * bindings - not this builder's where clauses - are the statement's
+   * bindings, because the base query never appears in the statement at all.
+   * Laravel: Query\Builder::insertUsing()
+   */
+  async insertUsing(columns: string[], query: SubSelectInput): Promise<number> {
+    if (!this._table) {
+      throw new Error('Cannot insert without specifying a table');
+    }
+
+    const [sql, bindings] = this.createSub(query);
+
+    return await this.adapter.update(this.grammar.compileInsertUsing(this.toQueryState(), columns, sql), bindings);
+  }
+
+  /**
+   * Insert the rows a select produces, skipping the ones an index refuses
+   * Laravel: Query\Builder::insertOrIgnoreUsing()
+   */
+  async insertOrIgnoreUsing(columns: string[], query: SubSelectInput): Promise<number> {
+    if (!this._table) {
+      throw new Error('Cannot insert without specifying a table');
+    }
+
+    const [sql, bindings] = this.createSub(query);
+
+    return await this.adapter.update(
+      this.grammar.compileInsertOrIgnoreUsing(this.toQueryState(), columns, sql),
+      bindings
+    );
   }
 
   /**
@@ -1332,6 +2690,15 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   }
 
   /**
+   * Wrap a string as a raw SQL expression this builder can place anywhere an
+   * expression is accepted.
+   * Laravel: Connection::raw()
+   */
+  raw(value: string): Expression {
+    return new Expression(value);
+  }
+
+  /**
    * Get the SQL query string
    */
   toSql(): string {
@@ -1346,6 +2713,54 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
    */
   toRawSql(): string {
     return this.grammar.substituteBindings(this.toSql(), this.getBindings());
+  }
+
+  /**
+   * Print the query's SQL and bindings without executing it
+   * Laravel: Builder::dump()
+   */
+  dump(...args: any[]): this {
+    console.log(this.toSql());
+    console.log(this.getBindings());
+
+    for (const arg of args) {
+      console.log(arg);
+    }
+
+    return this;
+  }
+
+  /**
+   * Print the fully interpolated query without executing it
+   * Laravel: Builder::dumpRawSql()
+   */
+  dumpRawSql(): this {
+    console.log(this.toRawSql());
+
+    return this;
+  }
+
+  /**
+   * Print the query and halt execution
+   *
+   * Laravel's `dd()` exits the process; a library halts by unwinding with a
+   * dedicated error instead, so callers can still catch and clean up.
+   * Laravel: Builder::dd()
+   */
+  dd(...args: any[]): never {
+    this.dump(...args);
+
+    throw new QueryHaltedAfterDump('dd(): the query was dumped and execution halted.');
+  }
+
+  /**
+   * Print the interpolated query and halt execution
+   * Laravel: Builder::ddRawSql()
+   */
+  ddRawSql(): never {
+    this.dumpRawSql();
+
+    throw new QueryHaltedAfterDump('ddRawSql(): the query was dumped and execution halted.');
   }
 
   /**
@@ -1369,13 +2784,13 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
    * where and having bindings in the order the compiled statement needs them.
    */
   getRawBindings(): Record<BindingClause, any[]> {
-    return {
-      select: [...this._bindings.select],
-      join: [...this._bindings.join],
-      where: [...this._bindings.where],
-      having: [...this._bindings.having],
-      order: [...this._bindings.order],
-    };
+    const groups = {} as Record<BindingClause, any[]>;
+
+    for (const clause of BINDING_ORDER) {
+      groups[clause] = [...this._bindings[clause]];
+    }
+
+    return groups;
   }
 
   /**
@@ -1418,13 +2833,18 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
       offset: this._offset,
       returning: this._returning,
       lock: this._lock,
+      unions: this._unions,
+      unionOrders: this._unionOrders,
+      unionLimit: this._unionLimit,
+      unionOffset: this._unionOffset,
+      indexHint: this._indexHint,
     };
   }
 
   /**
    * Add a where clause and the bindings its operator expects
    */
-  protected addWhereClause(boolean: 'and' | 'or', column: string, operator: string, value?: any): this {
+  protected addWhereClause(boolean: 'and' | 'or', column: string | Expression, operator: string, value?: any): this {
     this._wheres.push({ column, operator, value, boolean });
 
     if (isListOperator(operator)) {
@@ -1440,7 +2860,13 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
    * Normalise the `where(column, value)` and null-check shorthand forms into a
    * clause plus the bindings that clause needs.
    */
-  protected addWhere(boolean: 'and' | 'or', column: string, operator: any, value: any, argCount: number): this {
+  protected addWhere(
+    boolean: 'and' | 'or',
+    column: string | Expression,
+    operator: any,
+    value: any,
+    argCount: number
+  ): this {
     // Handle where(column, value) syntax
     if (argCount === 2) {
       value = operator;
@@ -1450,6 +2876,15 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
     if (this.isNullOperator(operator)) {
       this._wheres.push({ column, operator, value: null, boolean });
       return this;
+    }
+
+    if (
+      (value === null || value === undefined) &&
+      typeof operator === 'string' &&
+      COMPARISON_OPERATORS.has(operator.trim().toLowerCase()) &&
+      !['=', '<>', '!='].includes(operator.trim().toLowerCase())
+    ) {
+      throw new Error('Illegal operator and value combination.');
     }
 
     return this.addWhereClause(boolean, column, operator, value);
@@ -1474,10 +2909,287 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   }
 
   /**
+   * Turn `where(column, value)` into `['=', value]`, and reject the operator
+   * and value combinations that could never mean anything.
+   * Laravel: Query\Builder::prepareValueAndOperator()
+   */
+  protected prepareValueAndOperator(operator: any, value: any, useDefault: boolean): [any, any] {
+    if (useDefault) {
+      return ['=', operator];
+    }
+
+    const normalized = typeof operator === 'string' ? operator.trim().toLowerCase() : operator;
+
+    if (
+      (value === null || value === undefined) &&
+      typeof normalized === 'string' &&
+      COMPARISON_OPERATORS.has(normalized) &&
+      !['=', '<>', '!=', 'is null', 'is not null'].includes(normalized)
+    ) {
+      throw new Error('Illegal operator and value combination.');
+    }
+
+    return [operator, value];
+  }
+
+  /**
+   * Add `columns.every(...)` / `columns.some(...)` style groups: one clause
+   * per column, combined inside a parenthesized group of its own.
+   */
+  protected addColumnsWhere(
+    columns: string[],
+    operator: any,
+    value: any,
+    boolean: 'and' | 'or',
+    not: boolean,
+    combine: 'and' | 'or'
+  ): this {
+    const nested = new Builder(this.adapter, this.grammar);
+
+    for (const column of columns) {
+      if (combine === 'or') {
+        nested.orWhere(column, operator, value);
+      } else {
+        nested.where(column, operator, value);
+      }
+    }
+
+    return this.addNestedWhere(nested, boolean, not);
+  }
+
+  /**
+   * Wrap one builder's where clauses into this query as a `( ... )` group.
+   * The child's where bindings join this query's where list at the point the
+   * group is added, which is exactly the order the compiler reads them back.
+   */
+  protected addNestedWhere(nested: Builder, boolean: 'and' | 'or', not: boolean): this {
+    const clauses = nested.getWheres();
+
+    if (clauses.length === 0) {
+      return this;
+    }
+
+    this._wheres.push({ column: '', operator: 'nested', value: null, boolean, not, clauses });
+    this.addBindings(nested.getRawBindings().where, 'where');
+
+    return this;
+  }
+
+  /**
+   * Add a map (or list) of where clauses as one nested group, like Laravel's
+   * `where(['a' => 1])` and `where([['a', '=', 1]])`.
+   */
+  protected addArrayOfWheres(columns: Record<string, any>, boolean: 'and' | 'or'): this {
+    const entries = Object.entries(columns);
+
+    const addOne = (query: Builder, key: string, value: any) => {
+      if (/^\d+$/.test(key) && Array.isArray(value)) {
+        if (value.length >= 3) {
+          query.where(value[0], value[1], value[2], boolean);
+        } else if (value.length === 2) {
+          query.where(value[0], '=', value[1], boolean);
+        } else {
+          throw new Error('An array where clause needs at least a column and a value.');
+        }
+
+        return;
+      }
+
+      if (Array.isArray(value)) {
+        query.whereIn(key, value, boolean);
+      } else if (value === null) {
+        query.whereNull(key, boolean);
+      } else {
+        query.where(key, '=', value, boolean);
+      }
+    };
+
+    if (entries.length === 1) {
+      addOne(this, entries[0][0], entries[0][1]);
+
+      return this;
+    }
+
+    return this.whereNested((query) => {
+      for (const [key, value] of entries) {
+        addOne(query, key, value);
+      }
+    }, boolean);
+  }
+
+  /**
+   * Add a prebuilt group of clauses without a builder of its own.
+   */
+  protected addNested(clauses: WhereClause[], boolean: 'and' | 'or'): this {
+    if (clauses.length === 0) {
+      return this;
+    }
+
+    this._wheres.push({ column: '', operator: 'nested', value: null, boolean, clauses });
+    this.addBindings(
+      clauses.filter((clause) => !clause.compare && !clause.not).map((clause) => clause.value),
+      'where'
+    );
+
+    return this;
+  }
+
+  /**
+   * A date-based where clause: the part is extracted per dialect, and a date
+   * object arrives formatted the way that part reads.
+   * Laravel: Query\Builder::addDateBasedWhere()
+   */
+  protected addDateWhere(
+    type: DateWhereType,
+    column: string,
+    operator: any,
+    value: any,
+    boolean: 'and' | 'or',
+    argCount: number
+  ): this {
+    let [op, val] = this.prepareValueAndOperator(operator, value, argCount === 2);
+
+    if (typeof op !== 'string' || !COMPARISON_OPERATORS.has(op.trim().toLowerCase())) {
+      val = op;
+      op = '=';
+    }
+
+    val = this.datePartValue(type, val);
+
+    this._wheres.push({ column, operator: type, value: val, boolean, comparison: op });
+
+    if (!isExpressionValue(val)) {
+      this.addBinding(val, 'where');
+    }
+
+    return this;
+  }
+
+  /**
+   * Format a date value down to the part the clause compares. Arrays flatten
+   * to their first element the way Laravel's `flattenValue` does, and dates
+   * are rendered in the part's own picture.
+   */
+  protected datePartValue(type: DateWhereType, value: any): any {
+    let part = value;
+
+    if (Array.isArray(part) && part.length > 0) {
+      part = part[0];
+    }
+
+    if (part === null || part === undefined || isExpressionValue(part)) {
+      return part;
+    }
+
+    if (part instanceof Date) {
+      switch (type) {
+        case 'date':
+          return part.toISOString().slice(0, 10);
+        case 'time':
+          return part.toISOString().slice(11, 19);
+        case 'day':
+          return String(part.getUTCDate()).padStart(2, '0');
+        case 'month':
+          return String(part.getUTCMonth() + 1).padStart(2, '0');
+        case 'year':
+          return String(part.getUTCFullYear());
+      }
+    }
+
+    if (type === 'day' || type === 'month') {
+      const numeric = Number(part);
+
+      if (Number.isFinite(numeric)) {
+        return String(Math.trunc(numeric)).padStart(2, '0');
+      }
+    }
+
+    return part;
+  }
+
+  /**
+   * The integer list `whereIntegerInRaw()` writes into the statement. Values
+   * are truncated toward zero - the same cast Laravel applies - and anything
+   * that cannot be a number fails before it could poison the SQL text.
+   */
+  protected integerValues(values: any, method: string): number[] {
+    const list = Array.isArray(values) ? values : ((values as any as Arrayable<any>)?.toArray?.() ?? undefined);
+
+    if (!Array.isArray(list)) {
+      throw new Error(`The "${method}" method expects an array of integers.`);
+    }
+
+    return list.map((value) => {
+      const numeric = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+
+      if (typeof numeric !== 'number' || !Number.isFinite(numeric)) {
+        throw new Error(`Non-numeric value passed to ${method} method.`);
+      }
+
+      return Math.trunc(numeric);
+    });
+  }
+
+  /**
+   * The clause group an order declaration binds into: raw and `in order of`
+   * orders join the whole union once one exists.
+   */
+  protected orderBindingClause(): BindingClause {
+    return this._unions.length > 0 ? 'unionOrder' : 'order';
+  }
+
+  /**
+   * Push an order clause into the base leg or the compound tail, which is the
+   * same rule `orderByRaw()` follows.
+   */
+  protected pushOrder(order: OrderByClause): this {
+    if (this._unions.length > 0) {
+      this._unionOrders.push(order);
+    } else {
+      this._orders.push(order);
+    }
+
+    return this;
+  }
+
+  /**
+   * Resolve a sub-select argument into its SQL and bindings.
+   * Laravel: Query\Builder::createSub()
+   */
+  protected createSub(query: SubSelectInput): [string, any[]] {
+    if (typeof query === 'function') {
+      const builder = new Builder(this.adapter, this.grammar);
+      query(builder);
+      query = builder;
+    }
+
+    if (typeof query === 'string') {
+      return [query, []];
+    }
+
+    if (query === null || query === undefined || typeof query.toSql !== 'function') {
+      throw new Error('A subquery must be a query builder instance, a callback, or a string.');
+    }
+
+    return [query.toSql(), query.getBindings()];
+  }
+
+  /**
    * Add a join clause
    */
-  protected addJoin(type: JoinType, table: string, first: string, operator: string, second?: string): this {
-    this._joins.push({ type, table, first, operator, second });
+  protected addJoin(
+    type: JoinType,
+    table: string | Expression,
+    first: string | Expression,
+    operator?: string,
+    second?: any
+  ): this {
+    if (second === undefined && operator !== undefined) {
+      second = operator;
+      operator = '=';
+    }
+
+    this._joins.push({ type, table, first, operator: operator ?? '=', second });
     return this;
   }
 
@@ -1664,6 +3376,92 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
   }
 
   /**
+   * Clone the query without some of its clause groups
+   *
+   * The count query a paginator runs is the same statement with the columns,
+   * orders and limits taken back out; this is how that stays a derived read of
+   * the query the caller built rather than a rebuilt one.
+   * Laravel: Builder::cloneWithout()
+   */
+  cloneWithout(clauses: string[]): Builder<T> {
+    const cloned = this.clone();
+
+    for (const clause of clauses) {
+      switch (clause) {
+        case 'columns':
+          cloned._columns = ['*'];
+          break;
+        case 'distinct':
+          cloned._distinct = false;
+          break;
+        case 'from':
+          cloned._table = undefined;
+          break;
+        case 'joins':
+          cloned._joins = [];
+          break;
+        case 'wheres':
+          cloned._wheres = [];
+          break;
+        case 'groups':
+          cloned._groups = [];
+          break;
+        case 'havings':
+          cloned._havings = [];
+          break;
+        case 'orders':
+          cloned._orders = [];
+          break;
+        case 'limit':
+          cloned._limit = undefined;
+          break;
+        case 'offset':
+          cloned._offset = undefined;
+          break;
+        case 'returning':
+          cloned._returning = undefined;
+          break;
+        case 'lock':
+          cloned._lock = undefined;
+          break;
+        case 'unions':
+          cloned._unions = [];
+          break;
+        case 'unionOrders':
+          cloned._unionOrders = [];
+          break;
+        case 'unionLimit':
+          cloned._unionLimit = undefined;
+          break;
+        case 'unionOffset':
+          cloned._unionOffset = undefined;
+          break;
+        case 'indexHint':
+          cloned._indexHint = undefined;
+          break;
+        default:
+          throw new Error(`Unknown query clause [${clause}] for cloneWithout.`);
+      }
+    }
+
+    return cloned;
+  }
+
+  /**
+   * Clone the query with some binding groups emptied
+   * Laravel: Builder::cloneWithoutBindings()
+   */
+  cloneWithoutBindings(clauses: BindingClause[]): Builder<T> {
+    const cloned = this.clone();
+
+    for (const clause of clauses) {
+      cloned._bindings[clause] = [];
+    }
+
+    return cloned;
+  }
+
+  /**
    * Copy this builder's state into another one. Subclasses use it to clone
    * without reaching into each other's private fields.
    */
@@ -1680,6 +3478,11 @@ export class Builder<T = any> implements QueryBuilderInterface<T> {
     cloned._offset = this._offset;
     cloned._returning = this._returning ? [...this._returning] : undefined;
     cloned._lock = this._lock;
+    cloned._unions = [...this._unions];
+    cloned._unionOrders = [...this._unionOrders];
+    cloned._unionLimit = this._unionLimit;
+    cloned._unionOffset = this._unionOffset;
+    cloned._indexHint = this._indexHint;
     cloned._useWritePdo = this._useWritePdo;
     cloned._bindings = this.getRawBindings();
   }

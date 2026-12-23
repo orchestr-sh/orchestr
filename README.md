@@ -4264,6 +4264,64 @@ user.toObject()           // Convert to plain object
 .whereExists(subQuery)                 // Correlated sub-select
 .whereNotExists(subQuery)
 .orWhereExists(subQuery)
+.where((query) => query.where(...))    // Grouped (nested) clauses in parentheses
+.whereNot(column, operator, value)     // ...and their negations
+.orWhereNot(column, operator, value)
+.whereAll(columns, operator, value)    // Every / any / none of the columns match
+.whereAny(columns, operator, value)
+.whereNone(columns, operator, value)
+.orWhereAll(columns, operator, value)  // ...each with an "or" form
+.whereLike(column, value, caseSensitive) // Per-driver case (in)sensitive matching
+.whereNotLike(column, value, caseSensitive)
+.whereNullSafeEquals(column, value)    // NULL compares equal to NULL
+.whereBetweenColumns(column, [a, b])   // Bounds spelled as columns...
+.whereValueBetween(value, [a, b])      // ...or a value between two columns
+.whereIntegerInRaw(column, ids)        // Inlined integers, no bindings at all
+.whereRowValues([a, b], '=', [1, 2])   // Tuple-to-tuple comparison
+.whereDate(column, operator, value)    // Date/time/day/month/year parts
+.whereTime(column, operator, value)    // ...each with an "or" form too
+.whereJsonContains('data->tags', value) // JSON predicates, per driver
+.whereJsonOverlaps('data->tags', array)
+.whereJsonContainsKey('data->key')
+.whereJsonLength('data->array', '>', 2)
+.whereFullText(columns, value, options) // MATCH ... AGAINST / @@ tsquery
+.selectSub(subQuery, as)               // Scalar sub-select as a column
+.selectExpression(expression, as)      // A raw expression under an alias
+.joinSub(subQuery, as, first, operator, second) // Sub-selects as join targets
+.leftJoinSub(rightJoinSub, crossJoinSub) // ...in every direction
+.joinWhere(table, first, operator, value) // A join condition against a value
+.crossJoin(table)
+.joinLateral(subQuery, as)             // Lateral joins (MySQL, PostgreSQL)
+.union(subQuery)                       // Compound selects; orders/limits after
+.unionAll(subQuery)                    // ...this apply to the whole union
+.orderByRaw(sql, bindings)             // Raw ordering expressions
+.inRandomOrder(seed)                   // RANDOM()/RAND(seed)
+.inOrderOf(column, values)             // CASE-driven "keep this order"
+.reorderDesc(column)                   // Drop the orders, sort one column down
+.groupByRaw(sql, bindings)             // Group by an expression
+.havingRaw(sql, bindings)              // Raw havings, with "or" forms
+.havingBetween(column, [min, max])     // Ranges, nulls, and their "or" variants
+.havingNull(column)
+.havingNotNull(column)
+.forceIndex(index)                     // Index hints (MySQL fully, SQLite force)
+.useIndex(index)
+.ignoreIndex(index)
+.lock('update' | 'share')              // Row locks where the engine has them
+.lockForUpdate()
+.lockForNoKeyUpdate()                  // PostgreSQL's lighter write lock
+.sharedLock()
+.useWritePdo()                         // Read the write connection for this query
+.insertUsing(columns, selectQuery)     // Insert the rows a select produces
+.insertOrIgnoreUsing(columns, query)   // ...skipping rows an index refuses
+.insertOrIgnore(rows)                  // Conflict-free rows only, affected count back
+.explain()                             // The driver's own execution plan
+.rawValue(expression, bindings)        // One computed value, straight off the server
+.dump()                                // SQL + bindings to the console, nothing run
+.dumpRawSql()                          // ...interpolated
+.dd()                                  // Dump, then halt with QueryHaltedAfterDump
+.ddRawSql()                            // ...interpolated, and halt
+.cloneWithout(clauses)                 // A copy with whole clause groups dropped
+.cloneWithoutBindings(groups)          // ...or just their bindings
 .whereVectorSimilarTo(column, vector, minSimilarity, order) // Cosine similarity search
 .whereVectorDistanceLessThan(column, vector, maxDistance)   // ...by distance bound
 .orWhereVectorDistanceLessThan(column, vector, maxDistance)
@@ -4342,6 +4400,27 @@ user.toObject()           // Convert to plain object
 .truncate()                            // Empty the table
 .toSql()                  // Compiled statement, with bindings separate
 .toRawSql()               // Same statement with bindings interpolated in, for debugging only
+```
+
+The advanced where families all compile per driver, so the statement keeps its shape and only the SQL changes. `whereAny`, `whereAll` and `whereNone` build parenthesized groups (`whereNone` adds the `NOT`), `whereNot` negates a clause or a whole nested group, `whereLike` asks the grammar for its case handling (`GLOB` on SQLite, `LIKE BINARY` on MySQL, `ILIKE`/`::text` casts on PostgreSQL), `whereNullSafeEquals` uses each dialect's NULL-tolerant operator, and `whereDate`/`whereTime`/`whereDay`/`whereMonth`/`whereYear` run through `strftime`, the MySQL extraction functions, or PostgreSQL casts and `extract`. The JSON predicates (`whereJsonContains`, `whereJsonOverlaps`, `whereJsonContainsKey`, `whereJsonLength`, each with a `whereJsonDoesnt...` twin) bind exactly what their driver's JSON functions expect, and `whereFullText` compiles `MATCH ... AGAINST` on MySQL/MariaDB and `to_tsvector(...) @@ ...tsquery` on PostgreSQL; a driver without the feature throws when the statement compiles rather than emitting SQL the server would reject:
+
+```typescript
+await DB.table('posts')
+  .whereAny(['title', 'body'], 'like', '%orchestr%')
+  .whereNone(['status'], 'archived')
+  .whereJsonContains('meta->tags', 'release')
+  .whereJsonLength('meta->tags', '>', 1)
+  .whereDate('created_at', '>=', '2026-01-01')
+  .get();
+
+await DB.table('users')
+  .joinSub(DB.table('posts').select('user_id').where('votes', '>', 100), 'loud', 'loud.user_id', '=', 'users.id')
+  .select('users.name', 'loud.user_id')
+  .get();
+
+await DB.table('users').select('name').where('role', 'admin').union(DB.table('staff').select('name')).orderBy('name').get(); // order/limit apply to the whole union
+await DB.table('tags').insertUsing(['post_id', 'name'], DB.table('drafts').select('post_id', 'name'));
+await DB.table('users').where('id', 1).lockForUpdate().get(); // FOR UPDATE / LOCK IN SHARE MODE on MySQL/PostgreSQL; a no-op on transaction-locked SQLite
 ```
 
 ### Schema Methods
