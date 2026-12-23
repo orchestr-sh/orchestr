@@ -67,7 +67,7 @@ function toRow(route: Route): RouteListRow {
     uri: route.uri,
     name: route.name ?? '',
     action: describeAction(route),
-    middleware: route.middlewareList.map(describeMiddleware).join(', '),
+    middleware: route.gatherMiddleware().map(describeMiddleware).join(', '),
   };
 }
 
@@ -87,10 +87,10 @@ function describeAction(route: Route): string {
   }
 
   if (Array.isArray(action)) {
-    const [ControllerClass, method] = action as [(new (...args: any[]) => any) | string, string];
+    const [ControllerClass, method] = action as [(new (...args: any[]) => any) | string, string?];
     const name = typeof ControllerClass === 'string' ? ControllerClass : ControllerClass.name;
 
-    return `${name}@${method}`;
+    return `${name}@${method ?? '__invoke'}`;
   }
 
   return action.name !== '' && action.name !== 'anonymous' ? action.name : 'Closure';

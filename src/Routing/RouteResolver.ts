@@ -144,7 +144,8 @@ export class RouteResolver {
           ModelClass as typeof Ensemble,
           raw,
           route.scopedBindings ? parent : null,
-          parameter
+          parameter,
+          route
         );
 
         route.parameters[parameter] = child;
@@ -158,18 +159,25 @@ export class RouteResolver {
    *
    * Queries by the model's route key name, coerces integer keys, and - when
    * scoped bindings are active - constrains the child query by its parent.
+   * Routes marked `withTrashed()` resolve against soft-deleted rows too,
+   * like Laravel's resolveSoftDeletableRouteBinding().
    */
   async resolveModel(
     ModelClass: typeof Ensemble,
     rawValue: any,
     parent: Ensemble | null,
-    parameterName: string
+    parameterName: string,
+    route?: Route
   ): Promise<Ensemble> {
     const instance = new (ModelClass as unknown as new () => Ensemble)();
     const routeKey = instance.getRouteKeyName();
     const value = this.coerceBindingValue(instance, rawValue);
 
     const query = (ModelClass as any).query();
+
+    if (route?.allowsTrashedBindings() && instance.usesSoftDeletes()) {
+      query.withTrashed();
+    }
 
     if (parent) {
       const foreignKey = this.foreignKeyForChild(parent, ModelClass, parameterName);
@@ -363,15 +371,17 @@ export class RouteResolver {
    */
   reflectAction(action: RouteAction): ActionReflection {
     if (Array.isArray(action)) {
-      const [ControllerClass, methodName] = action as [any, string];
+      const [ControllerClass, methodName = '__invoke'] = action as [any, string?];
       return this.reflectMethod(ControllerClass?.prototype, methodName);
     }
 
     if (typeof action === 'string' && action.includes('@')) {
-      const [controllerName, methodName] = action.split('@');
+      const separator = action.lastIndexOf('@');
+      const controllerName = action.slice(0, separator);
+      const methodName = action.slice(separator + 1) || '__invoke';
 
       try {
-        const controller = this.app.make<any>(controllerName);
+        const controller = this.app.make<any>(controllerName.replace(/^\\+/, ''));
         return this.reflectMethod(Object.getPrototypeOf(controller), methodName);
       } catch {
         return EMPTY_REFLECTION;

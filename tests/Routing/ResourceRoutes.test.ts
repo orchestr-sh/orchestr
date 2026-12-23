@@ -77,16 +77,17 @@ describe('buildResourceRoutes()', () => {
     expect(() => buildResourceRoutes('users', { except: ['blurge' as never] })).toThrow(/Invalid resource action/);
   });
 
-  it('names option replaces action segments or the whole prefix', () => {
+  it('names option sets full names or replaces the whole prefix', () => {
+    // Laravel takes `names` map entries verbatim as the full route name
     const custom = buildResourceRoutes('users', { names: { index: 'members' } });
-    expect(custom.find((d) => d.action === 'index')!.name).toBe('users.members');
+    expect(custom.find((d) => d.action === 'index')!.name).toBe('members');
     expect(custom.find((d) => d.action === 'show')!.name).toBe('users.show');
 
     expect(buildResourceRoutes('users', { names: 'admins' }).find((d) => d.action === 'index')!.name).toBe(
       'admins.index'
     );
 
-    // A dotted custom name is taken as the full name
+    // A dotted custom name is likewise the full name
     expect(
       buildResourceRoutes('users', { names: { show: 'user.profile' } }).find((d) => d.action === 'show')!.name
     ).toBe('user.profile');
@@ -111,7 +112,9 @@ describe('buildResourceRoutes()', () => {
     const defs = buildResourceRoutes('users.posts', { shallow: true });
     expect(defs.find((d) => d.action === 'index')!.uri).toBe('/users/:user/posts');
     expect(defs.find((d) => d.action === 'show')!.uri).toBe('/posts/:post');
-    expect(defs.find((d) => d.action === 'show')!.name).toBe('users.posts.show');
+    // Laravel names shallow item routes off the child segment alone
+    expect(defs.find((d) => d.action === 'show')!.name).toBe('posts.show');
+    expect(defs.find((d) => d.action === 'index')!.name).toBe('users.posts.index');
     expect(defs.find((d) => d.action === 'update')!.uri).toBe('/posts/:post');
     expect(defs.find((d) => d.action === 'destroy')!.uri).toBe('/posts/:post');
   });
@@ -210,8 +213,8 @@ describe('Router.resource()/apiResource()', () => {
   });
 
   it('honours the names option', () => {
-    router.resource('photos', UserController, { names: { index: 'thumbnails' } });
-    expect(router.url('photos.thumbnails')).toBe('/photos');
+    router.resource('photos', UserController, { names: { index: 'photos.feed' } });
+    expect(router.url('photos.feed')).toBe('/photos');
 
     router.resource('comments', UserController, { names: 'replies' });
     expect(router.url('replies.index')).toBe('/comments');
@@ -228,7 +231,7 @@ describe('Router.resource()/apiResource()', () => {
     router.resource('users.posts', UserController, { shallow: true });
 
     expect(router.url('users.posts.index', { user: 1 })).toBe('/users/1/posts');
-    expect(router.url('users.posts.show', { post: 2 })).toBe('/posts/2');
+    expect(router.url('posts.show', { post: 2 })).toBe('/posts/2');
     expect(router.findRoute('GET', '/posts/2')!.getParameters()).toEqual({ post: '2' });
   });
 

@@ -521,13 +521,13 @@ describe.skipIf(!WITH_SQLITE)('Route model binding and controller DI', () => {
       expect(res.body).toContain('Controller [MissingController] is not resolvable');
     });
 
-    it('errors for malformed string actions', async () => {
+    it('errors for unresolvable invokable string actions', async () => {
       router.get('/bad', 'NoMethodHere');
 
       const res = await dispatch('GET', '/bad');
 
       expect(res.status).toBe(500);
-      expect(res.body).toContain('Malformed controller action');
+      expect(res.body).toContain('Controller [NoMethodHere] is not resolvable');
     });
   });
 

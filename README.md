@@ -2006,21 +2006,73 @@ Route.apiResource('users', UserController);
 
 Route.resource('users', UserController, { only: ['index', 'show'] });
 Route.resource('users', UserController, { except: ['edit'] });
-Route.resource('photos', PhotoController, { names: { index: 'thumbnails' } }); // photos.thumbnails
+Route.resource('photos', PhotoController, { names: { index: 'photos.feed' } }); // full route names
+Route.resource('photos', PhotoController, { names: 'gallery' }); // gallery.index, gallery.show, ...
 Route.resource('users', UserController, { parameters: { user: 'uuid' } }); // /users/:uuid
+Route.resource('posts', PostController, { middleware: 'auth', where: { post: '[0-9]+' } });
 
 // Nested via dot notation; shallow drops the parent segments on item routes
 Route.resource('users.posts', PostController); // GET /users/:user/posts/:post
 Route.resource('users.posts', PostController, { shallow: true }); // GET /posts/:post
+
+// Bulk registration
+Route.resources({ photos: PhotoController, tags: TagController });
+Route.apiResources({ photos: PhotoController });
 ```
 
-### View, redirect & fallback routes
+### Singleton resources
+
+Singleton resources represent a related model with no identifier of its own
+(one avatar per user). `singleton` registers `show`/`edit`/`update`;
+`creatable` adds `create`/`store`/`destroy`, `destroyable` adds just
+`destroy`; `apiSingleton` keeps the API subset (and honours the same options
+matrix as resources):
 
 ```typescript
-Route.view('/welcome', 'welcome', { name: 'Ada' }); // renders through the View facade
-Route.redirect('/here', '/there', 301);
-Route.fallback((req, res) => res.status(404).send('Page not found')); // last-resort GET|HEAD route
+Route.singleton('avatar', AvatarController); // GET /avatar, GET /avatar/edit, PUT|PATCH /avatar
+Route.singleton('profile', ProfileController, { destroyable: true }); // + DELETE /profile
+Route.singleton('videos.thumbnail', ThumbnailController); // /videos/:video/thumbnail
+Route.apiSingleton('image', ImageController, { creatable: true });
+Route.singletons({ avatar: AvatarController });
 ```
+
+Resources whose models use soft deletes can accept trashed bindings:
+
+```typescript
+Route.resource('posts', PostController, { trashed: true }); // show/edit/update resolve trashed rows
+Route.softDeletableResources({ posts: PostController, comments: CommentController });
+```
+
+### Fluent groups & controller groups
+
+Every group attribute works both as an array and fluently; nested groups
+merge in Laravel's order (outer prefixes/names first, inner domain and
+controller win, middleware accumulates outer-to-inner, `where` merges):
+
+```typescript
+Route.prefix('api')->middleware('auth')->name('v1')->group(() => {
+  Route.get('/users/:id', [UserController, 'show']);
+});
+
+Route.domain('acme.test').group(() => Route.get('/dashboard', DashboardControllerAction));
+
+// Route::controller(): bare method names resolve against the group controller
+Route.controller(UserController)
+  .prefix('users')
+  .middleware('auth')
+  .group(() => {
+    Route.get('/', 'index'); // UserController@index
+    Route.post('/', 'store'); // UserController@store
+    Route.get('/{other}', 'OtherController@show'); // explicit references win
+  });
+
+// Invokable controllers dispatch through __invoke
+Route.get('/home', [HomeController]);
+```
+
+Group attributes can also be declared as missing-model handlers and scoped
+bindings: `Route.group({ prefix, domain, name, middleware, withoutMiddleware, controller, where, scopeBindings, withoutScopedBindings }, callback)`
+merges them exactly like the fluent chain above.
 
 ### Method handling
 
@@ -2039,6 +2091,62 @@ Route.currentRouteName(); // its name, if any
 Parameter binding is request-scoped: the matched registration is cloned per
 dispatch, so concurrent requests to `/users/:id` each keep their own parameter
 values and the shared route is never mutated.
+
+### Route inspection
+
+Registered routes expose Laravel's attribute surface:
+
+```typescript
+route.getName(); // the final (group-composed) name
+route.getDomain(); route.getPrefix();
+route.getController(); route.getControllerMethod();
+route.uses(); // the handler
+route.getAction(); // the Laravel action array: uses, controller, as, middleware, ...
+route.getActionName(); // 'Controller@method' or 'Closure'
+route.getDefaults(); // defaults('key', value) parameter bag
+route.getMiddleware(); route.gatherMiddleware(); // route + controller middleware
+route.can('update', 'post'); // adds the can:... middleware
+route.missing(fn); route.missingUsing(MissingController); // binding failures
+route.withTrashed(); // soft-deleted models resolve on this route
+```
+
+Controllers can also declare middleware statically - the list is gathered
+into the dispatch pipeline and filtered per action:
+
+```typescript
+class PostController extends Controller {
+  static middleware() {
+    return ['auth', { middleware: 'owner', only: ['update', 'destroy'] }];
+  }
+}
+```
+
+### View, redirect & fallback routes
+
+```typescript
+Route.view('/welcome', 'welcome', { name: 'Ada' }); // renders through the View facade
+Route.view('/teapot', 'teapot', {}, 418, { 'X-Brew': 'earl-grey' }); // status + headers
+Route.redirect('/here', '/there', 307); // answers every verb, cacheable controller action
+Route.permanentRedirect('/old', '/new'); // 301
+Route.fallback((req, res) => res.status(404).send('Page not found')); // last-resort GET|HEAD route
+```
+
+### Missing models & authorization constraints
+
+```typescript
+// Parameter constraints: whereNumber/whereAlpha/whereAlphaNumeric/whereUuid/whereUlid/whereIn/whereRegex
+Route.get('/users/:id', [UserController, 'show']).whereNumber('id');
+
+// Answer binding failures with a callback or controller instead of the 404
+Route.get('/posts/:post', [PostController, 'show']).missing((request, model, ids) =>
+  Response.json({ gone: ids }, 410)
+);
+Route.resource('posts', PostController, { missing: (request) => redirect('/posts') });
+
+// Gate routes through the 'can' middleware
+Route.get('/posts/:post', [PostController, 'update']).can('update', 'post');
+Route.can('view', 'dashboard').group(() => Route.get('/stats', StatsController));
+```
 
 ## API Resources
 
