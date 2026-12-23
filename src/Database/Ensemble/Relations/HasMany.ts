@@ -7,6 +7,8 @@
 import { Ensemble } from '@/Database/Ensemble/Ensemble';
 import { EnsembleBuilder } from '@/Database/Ensemble/EnsembleBuilder';
 import { EnsembleCollection } from '@/Database/Ensemble/EnsembleCollection';
+import { applyRankedGroupConstraint, type RankedGroupOrdering } from './Concerns/RankedGroup';
+import { HasOne } from './HasOne';
 import { Relation } from './Relation';
 
 export class HasMany<TRelated extends Ensemble, TParent extends Ensemble> extends Relation<TRelated, TParent> {
@@ -19,6 +21,16 @@ export class HasMany<TRelated extends Ensemble, TParent extends Ensemble> extend
    * The local key of the parent model
    */
   protected localKey: string;
+
+  /**
+   * Rows per parent asked for by `limit()`
+   */
+  protected groupLimit?: number;
+
+  /**
+   * The relation query has received its group-limit sub-select
+   */
+  private groupLimitApplied = false;
 
   /**
    * Create a new has many relationship instance
@@ -41,6 +53,8 @@ export class HasMany<TRelated extends Ensemble, TParent extends Ensemble> extend
       if (parentKey !== null && parentKey !== undefined) {
         this.query.where(this.foreignKey, '=', parentKey);
       }
+
+      this.applyGroupLimit();
     }
   }
 
@@ -79,6 +93,96 @@ export class HasMany<TRelated extends Ensemble, TParent extends Ensemble> extend
   addEagerConstraints(models: TParent[]): void {
     const keys = this.getKeys(models, this.localKey);
     this.query.whereIn(this.foreignKey, keys);
+
+    this.applyGroupLimit();
+  }
+
+  /**
+   * Take the relation's first row per parent as a has-one relation
+   *
+   * The many-to-one conversion Eloquent spells `$this->orders()->one()`: the
+   * returned `HasOne` shares this relation's query, so constraints already
+   * applied to it - and any one-of-many ranking added after the conversion -
+   * belong to the same statement.
+   */
+  one(): HasOne<TRelated, TParent> {
+    const hasOne = new HasOne<TRelated, TParent>(this.query, this.parent, this.foreignKey, this.localKey);
+
+    // The conversion hands the query builder to the has-one view; whatever this
+    // relation would have constrained at execution time is either already on the
+    // shared query or would double-constrain the one now owned by the HasOne.
+    hasOne['constraintsApplied'] = this.constraintsApplied;
+
+    return hasOne;
+  }
+
+  /**
+   * Keep at most `value` rows per parent
+   *
+   * A group limit, not a statement limit: the ranking sub-select trims every
+   * parent's rows to the window, so an eager load of a thousand parents still
+   * costs one query and each parent still gets its own rows. The relation's
+   * current orders rank the window, with the primary key breaking ties.
+   */
+  limit(value: number): this {
+    const rows = Math.trunc(value);
+
+    if (!Number.isFinite(value) || rows < 1) {
+      throw new Error(`Invalid one-of-many limit [${value}]: expected a positive whole number.`);
+    }
+
+    this.groupLimit = rows;
+
+    return this;
+  }
+
+  /**
+   * Alias of `limit()`, the name Eloquent's builder answers to as well
+   */
+  take(value: number): this {
+    return this.limit(value);
+  }
+
+  /**
+   * Embed the group-limit ranking in the relation query, once
+   */
+  protected applyGroupLimit(): void {
+    if (this.groupLimit === undefined || this.groupLimitApplied) {
+      return;
+    }
+
+    this.groupLimitApplied = true;
+
+    // The window ranks by the relation's own orders - expression orders (vector
+    // distance) have no name to rank by, so those steps fall to the tie-break.
+    const orderings = this.query
+      .getOrderings()
+      .filter((order) => typeof order.column === 'string')
+      .map(
+        (order): RankedGroupOrdering => ({
+          column: String(order.column),
+          direction: order.direction === 'desc' ? 'desc' : 'asc',
+        })
+      );
+
+    orderings.push({ column: this.qualifyColumn(this.related.getKeyName()), direction: 'asc' });
+
+    // Mirror the tie-break onto the relation query so eager-loaded and direct
+    // collections come back in rank order, never driver order.
+    this.query.orderBy(this.qualifyColumn(this.related.getKeyName()), 'asc');
+
+    applyRankedGroupConstraint(this.query, this.related, {
+      partition: this.getGroupLimitPartition(),
+      orderings,
+      rows: this.groupLimit,
+    });
+  }
+
+  /**
+   * The columns that define a parent's group for the limit
+   */
+  protected getGroupLimitPartition(): string[] {
+    return [this.getExistenceCompareKey()];
   }
 
   /**
@@ -268,11 +372,38 @@ export class HasMany<TRelated extends Ensemble, TParent extends Ensemble> extend
    * Update the parent model on the relationship
    */
   async update(attributes: Record<string, any>): Promise<number> {
+    const parentKey = this.getParentKey();
+
+    // No parent key means no constrained query: skip instead of writing the table.
+    if (parentKey === null || parentKey === undefined) {
+      return 0;
+    }
+
     const updatedAtColumn = this.related.getUpdatedAtColumn();
     if (updatedAtColumn) {
       attributes[updatedAtColumn] = new Date();
     }
 
+    this.ensureConstraints();
+
     return this.query.update(attributes);
+  }
+
+  /**
+   * Touch all related rows of this relation's group
+   *
+   * The parent-key constraint is applied before the update (Orchestr defers
+   * constraints to query time), so a touch only ever stamps this parent's rows;
+   * a parent without a key has no rows, and the write is skipped.
+   */
+  async touch(): Promise<void> {
+    const parentKey = this.getParentKey();
+
+    if (parentKey === null || parentKey === undefined) {
+      return;
+    }
+
+    this.ensureConstraints();
+    await super.touch();
   }
 }

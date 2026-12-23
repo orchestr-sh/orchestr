@@ -3,15 +3,21 @@
  *
  * Represents a polymorphic one-to-one relationship
  * Example: Post has one Image (where Image belongs to many types)
+ *
+ * The morph variant of the one-of-many cardinals: ranking partitions by the
+ * foreign key *and* the type column, so one shared table can hold winners for
+ * several parent kinds without them competing, and the winner sub-select is
+ * restricted to this parent's morph class just like the read itself is.
  */
 
 import { Ensemble } from '@/Database/Ensemble/Ensemble';
 import { EnsembleBuilder } from '@/Database/Ensemble/EnsembleBuilder';
 import { EnsembleCollection } from '@/Database/Ensemble/EnsembleCollection';
+import { CanBeOneOfMany } from './Concerns/CanBeOneOfMany';
 import { MorphMap } from './MorphMap';
 import { Relation } from './Relation';
 
-export class MorphOne<TRelated extends Ensemble, TParent extends Ensemble> extends Relation<TRelated, TParent> {
+export class MorphOne<TRelated extends Ensemble, TParent extends Ensemble> extends CanBeOneOfMany<TRelated, TParent> {
   /**
    * The foreign key of the parent model (e.g., 'imageable_id')
    */
@@ -64,6 +70,8 @@ export class MorphOne<TRelated extends Ensemble, TParent extends Ensemble> exten
       if (parentKey !== null && parentKey !== undefined) {
         this.query.where(this.foreignKey, '=', parentKey).where(this.morphType, '=', this.morphClass);
       }
+
+      this.applyOneOfManyConstraints(this.query);
     }
   }
 
@@ -83,9 +91,28 @@ export class MorphOne<TRelated extends Ensemble, TParent extends Ensemble> exten
 
   /**
    * A polymorphic sub-select is only the rows of this parent's type, so the
-   * morph type column joins the correlation.
+   * morph type column joins the correlation - and, for a one-of-many relation,
+   * the winner ranking narrows those rows before the correlation is added.
    */
   constrainRelatedQuery(query: EnsembleBuilder<TRelated>): void {
+    query.where(this.qualifyColumn(this.morphType), '=', this.morphClass);
+
+    super.constrainRelatedQuery(query);
+  }
+
+  /**
+   * A morph group is the key and the type together: two parent kinds that share
+   * a key value must not compete for one winner row.
+   */
+  protected getOneOfManyGroupColumns(): string[] {
+    return [this.getExistenceCompareKey(), this.qualifyColumn(this.morphType)];
+  }
+
+  /**
+   * The ranking only sees rows of this morph class, so a key collision with
+   * another parent type cannot steal the winner slot.
+   */
+  protected constrainOneOfManySubQuery(query: EnsembleBuilder<TRelated>): void {
     query.where(this.qualifyColumn(this.morphType), '=', this.morphClass);
   }
 
@@ -109,6 +136,8 @@ export class MorphOne<TRelated extends Ensemble, TParent extends Ensemble> exten
   addEagerConstraints(models: TParent[]): void {
     const keys = this.getKeys(models, this.localKey);
     this.query.whereIn(this.foreignKey, keys).where(this.morphType, '=', this.morphClass);
+
+    this.applyOneOfManyConstraints(this.query);
   }
 
   /**
@@ -116,7 +145,7 @@ export class MorphOne<TRelated extends Ensemble, TParent extends Ensemble> exten
    */
   initRelation(models: TParent[], relation: string): TParent[] {
     for (const model of models) {
-      model.setRelation(relation, null);
+      model.setRelation(relation, this.getDefaultFor(model));
     }
 
     return models;
@@ -163,12 +192,15 @@ export class MorphOne<TRelated extends Ensemble, TParent extends Ensemble> exten
    * Get the results of the relationship
    */
   async getResults(): Promise<TRelated | null> {
-    if (!this.getParentKey()) {
-      return null;
+    const parentKey = this.getParentKey();
+
+    if (parentKey === null || parentKey === undefined) {
+      return this.getDefaultFor(this.parent);
     }
 
     this.ensureConstraints();
-    return this.query.first();
+
+    return (await this.query.first()) ?? this.getDefaultFor(this.parent);
   }
 
   /**
@@ -214,6 +246,21 @@ export class MorphOne<TRelated extends Ensemble, TParent extends Ensemble> exten
   }
 
   /**
+   * Make a new related instance for the given model
+   *
+   * A default carries both link columns, so saving it inserts a row this
+   * relation would actually find.
+   */
+  protected newRelatedInstanceFor(parent: TParent): TRelated {
+    const instance = this.related.newInstance();
+
+    instance.setAttribute(this.foreignKey, parent.getAttribute(this.localKey));
+    instance.setAttribute(this.morphType, this.morphClass);
+
+    return instance;
+  }
+
+  /**
    * Create a new instance of the related model
    */
   async create(attributes: Record<string, any> = {}): Promise<TRelated> {
@@ -244,11 +291,37 @@ export class MorphOne<TRelated extends Ensemble, TParent extends Ensemble> exten
    * Update the parent model on the relationship
    */
   async update(attributes: Record<string, any>): Promise<number> {
+    const parentKey = this.getParentKey();
+
+    // No parent key means no constrained query: skip instead of writing the table.
+    if (parentKey === null || parentKey === undefined) {
+      return 0;
+    }
+
     const updatedAtColumn = this.related.getUpdatedAtColumn();
     if (updatedAtColumn) {
       attributes[updatedAtColumn] = new Date();
     }
 
+    this.ensureConstraints();
+
     return this.query.update(attributes);
+  }
+
+  /**
+   * Touch all related rows of this relation's group
+   *
+   * The parent-key and morph-class constraints are applied before the update, so
+   * a touch only ever stamps this parent's rows of this type.
+   */
+  async touch(): Promise<void> {
+    const parentKey = this.getParentKey();
+
+    if (parentKey === null || parentKey === undefined) {
+      return;
+    }
+
+    this.ensureConstraints();
+    await super.touch();
   }
 }

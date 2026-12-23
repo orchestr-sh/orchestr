@@ -3,15 +3,21 @@
  *
  * Represents a polymorphic inverse relationship
  * Example: Comment belongs to Post or Video (commentable)
+ *
+ * The morph variant of the inverse relations: like `BelongsTo` it supports
+ * `withDefault` (a missing owner hydrates as an unsaved instance of the class
+ * its own type column names) and `chaperone()`/`chaperoneWithDefault` - the
+ * lifecycle hooks run per row, since the owner table is chosen by each child's
+ * type column rather than by the relation definition.
  */
 
 import { Ensemble } from '@/Database/Ensemble/Ensemble';
 import { EnsembleBuilder } from '@/Database/Ensemble/EnsembleBuilder';
 import { EnsembleCollection } from '@/Database/Ensemble/EnsembleCollection';
+import { ChaperonesInverse } from './Concerns/ChaperonesInverse';
 import { MorphMap } from './MorphMap';
-import { Relation } from './Relation';
 
-export class MorphTo<TParent extends Ensemble> extends Relation<Ensemble, TParent> {
+export class MorphTo<TParent extends Ensemble> extends ChaperonesInverse<Ensemble, TParent> {
   /**
    * The foreign key of the parent model (e.g., 'commentable_id')
    */
@@ -128,10 +134,13 @@ export class MorphTo<TParent extends Ensemble> extends Relation<Ensemble, TParen
 
   /**
    * Initialize the relation on a set of models
+   *
+   * A default for a morph inverse is resolved from each model's own type column
+   * at read time, so parents that cannot name an owner class simply get null.
    */
   initRelation(models: TParent[], relation: string): TParent[] {
     for (const model of models) {
-      model.setRelation(relation, null);
+      model.setRelation(relation, this.getDefaultFor(model));
     }
 
     return models;
@@ -147,16 +156,17 @@ export class MorphTo<TParent extends Ensemble> extends Relation<Ensemble, TParen
       const id = model.getAttribute(this.foreignKey);
 
       if (!type || id === null || id === undefined) {
-        model.setRelation(relation, null);
+        model.setRelation(relation, this.getDefaultFor(model));
         continue;
       }
 
       const typeDict = this.dictionary.get(type);
+
       if (typeDict && typeDict.has(id)) {
         const related = typeDict.get(id);
-        model.setRelation(relation, related || null);
+        model.setRelation(relation, related ?? this.getDefaultFor(model));
       } else {
-        model.setRelation(relation, null);
+        model.setRelation(relation, this.getDefaultFor(model));
       }
     }
 
@@ -197,13 +207,17 @@ export class MorphTo<TParent extends Ensemble> extends Relation<Ensemble, TParen
 
   /**
    * Get the results of the relationship
+   *
+   * The row is addressed through the class stored in the type column; a child
+   * that names no owner - or whose owner row is gone - falls to the default
+   * instance when the relation has one.
    */
   async getResults(): Promise<Ensemble | null> {
     const type = this.parent.getAttribute(this.morphType);
     const id = this.parent.getAttribute(this.foreignKey);
 
     if (!type || id === null || id === undefined) {
-      return null;
+      return this.getDefaultFor(this.parent);
     }
 
     const modelClass = MorphMap.getClass(type);
@@ -214,7 +228,42 @@ export class MorphTo<TParent extends Ensemble> extends Relation<Ensemble, TParen
     }
 
     const instance = new modelClass();
-    return instance.newQuery().where(this.ownerKey, '=', id).first();
+    const owner = await instance.newQuery().where(this.ownerKey, '=', id).first();
+
+    return owner ?? this.getDefaultFor(this.parent);
+  }
+
+  /**
+   * Make a new related instance for the given model
+   *
+   * A morph default takes its class from the model's type column; callers check
+   * that the type resolves before asking for one.
+   */
+  protected newRelatedInstanceFor(parent: TParent): Ensemble {
+    const type = parent.getAttribute(this.morphType);
+    const ModelClass = type ? MorphMap.getClass(String(type)) : undefined;
+
+    if (!ModelClass) {
+      throw new Error(`Cannot build a default for [${this.relationName}]: the morph type names no model.`);
+    }
+
+    return new ModelClass();
+  }
+
+  /**
+   * Get the default value for this relation
+   *
+   * Morph inverses only default when the row names a class that actually exists
+   * in the morph map; anything else reads as null rather than inventing a model.
+   */
+  protected getDefaultFor(parent: TParent): Ensemble | null {
+    const type = parent.getAttribute(this.morphType);
+
+    if (!this.hasDefault() || !type || !MorphMap.getClass(String(type))) {
+      return null;
+    }
+
+    return super.getDefaultFor(parent);
   }
 
   /**
@@ -241,6 +290,41 @@ export class MorphTo<TParent extends Ensemble> extends Relation<Ensemble, TParen
     this.parent.setRelation(this.relationName, null);
 
     return this;
+  }
+
+  /**
+   * The child column the chaperone compares with the owner
+   */
+  protected getChaperoneForeignKey(): string {
+    return this.foreignKey;
+  }
+
+  /**
+   * The owner column the child's foreign key names
+   */
+  protected getChaperoneOwnerKey(): string {
+    return this.ownerKey;
+  }
+
+  /**
+   * The owner table is picked per row from the type column
+   */
+  protected getChaperoneOwnerTable(): null {
+    return null;
+  }
+
+  /**
+   * The child column holding the owner's class
+   */
+  protected getChaperoneMorphType(): string {
+    return this.morphType;
+  }
+
+  /**
+   * The relation name the chaperone refreshes on its declaring model
+   */
+  protected chaperoneRelationName(): string {
+    return this.relationName;
   }
 
   /**

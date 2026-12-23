@@ -8,7 +8,9 @@
 import { Ensemble } from '@/Database/Ensemble/Ensemble';
 import { EnsembleBuilder } from '@/Database/Ensemble/EnsembleBuilder';
 import { EnsembleCollection } from '@/Database/Ensemble/EnsembleCollection';
+import { applyRankedGroupConstraint, type RankedGroupOrdering } from './Concerns/RankedGroup';
 import { MorphMap } from './MorphMap';
+import { MorphOne } from './MorphOne';
 import { Relation } from './Relation';
 
 export class MorphMany<TRelated extends Ensemble, TParent extends Ensemble> extends Relation<TRelated, TParent> {
@@ -31,6 +33,16 @@ export class MorphMany<TRelated extends Ensemble, TParent extends Ensemble> exte
    * The morph class name or alias
    */
   protected morphClass: string;
+
+  /**
+   * Rows per parent asked for by `limit()`
+   */
+  protected groupLimit?: number;
+
+  /**
+   * The relation query has received its group-limit sub-select
+   */
+  private groupLimitApplied = false;
 
   /**
    * Create a new morph many relationship instance
@@ -64,6 +76,8 @@ export class MorphMany<TRelated extends Ensemble, TParent extends Ensemble> exte
       if (parentKey !== null && parentKey !== undefined) {
         this.query.where(this.foreignKey, '=', parentKey).where(this.morphType, '=', this.morphClass);
       }
+
+      this.applyGroupLimit();
     }
   }
 
@@ -109,6 +123,97 @@ export class MorphMany<TRelated extends Ensemble, TParent extends Ensemble> exte
   addEagerConstraints(models: TParent[]): void {
     const keys = this.getKeys(models, this.localKey);
     this.query.whereIn(this.foreignKey, keys).where(this.morphType, '=', this.morphClass);
+
+    this.applyGroupLimit();
+  }
+
+  /**
+   * Take the relation's first row per parent as a morph-one relation
+   *
+   * The polymorphic twin of `HasMany::one()`: the same query builder, foreign
+   * key and type column, re-viewed as a has-one for the one-of-many variants.
+   */
+  one(): MorphOne<TRelated, TParent> {
+    const morphOne = new MorphOne<TRelated, TParent>(
+      this.query,
+      this.parent,
+      this.morphName(),
+      this.morphType,
+      this.foreignKey,
+      this.localKey
+    );
+
+    morphOne['constraintsApplied'] = this.constraintsApplied;
+
+    return morphOne;
+  }
+
+  /**
+   * Keep at most `value` rows per parent
+   *
+   * A group limit like `HasMany::limit()`, partitioned by the key *and* type so
+   * a shared table trims each parent kind's rows by itself.
+   */
+  limit(value: number): this {
+    const rows = Math.trunc(value);
+
+    if (!Number.isFinite(value) || rows < 1) {
+      throw new Error(`Invalid one-of-many limit [${value}]: expected a positive whole number.`);
+    }
+
+    this.groupLimit = rows;
+
+    return this;
+  }
+
+  /**
+   * Alias of `limit()`, the name Eloquent's builder answers to as well
+   */
+  take(value: number): this {
+    return this.limit(value);
+  }
+
+  /**
+   * Embed the group-limit ranking in the relation query, once
+   */
+  protected applyGroupLimit(): void {
+    if (this.groupLimit === undefined || this.groupLimitApplied) {
+      return;
+    }
+
+    this.groupLimitApplied = true;
+
+    const orderings = this.query
+      .getOrderings()
+      .filter((order) => typeof order.column === 'string')
+      .map(
+        (order): RankedGroupOrdering => ({
+          column: String(order.column),
+          direction: order.direction === 'desc' ? 'desc' : 'asc',
+        })
+      );
+
+    orderings.push({ column: this.qualifyColumn(this.related.getKeyName()), direction: 'asc' });
+
+    applyRankedGroupConstraint(
+      this.query,
+      this.related,
+      {
+        partition: [this.getExistenceCompareKey(), this.qualifyColumn(this.morphType)],
+        orderings,
+        rows: this.groupLimit,
+      },
+      (subQuery) => {
+        subQuery.where(this.qualifyColumn(this.morphType), '=', this.morphClass);
+      }
+    );
+  }
+
+  /**
+   * The relation name morph-one defaults its columns from
+   */
+  protected morphName(): string {
+    return this.foreignKey.replace(/_id$/, '');
   }
 
   /**
@@ -257,11 +362,37 @@ export class MorphMany<TRelated extends Ensemble, TParent extends Ensemble> exte
    * Update all related models
    */
   async update(attributes: Record<string, any>): Promise<number> {
+    const parentKey = this.getParentKey();
+
+    // No parent key means no constrained query: skip instead of writing the table.
+    if (parentKey === null || parentKey === undefined) {
+      return 0;
+    }
+
     const updatedAtColumn = this.related.getUpdatedAtColumn();
     if (updatedAtColumn) {
       attributes[updatedAtColumn] = new Date();
     }
 
+    this.ensureConstraints();
+
     return this.query.update(attributes);
+  }
+
+  /**
+   * Touch all related rows of this relation's group
+   *
+   * The parent-key and morph-class constraints are applied before the update, so
+   * a touch only ever stamps this parent's rows of this type.
+   */
+  async touch(): Promise<void> {
+    const parentKey = this.getParentKey();
+
+    if (parentKey === null || parentKey === undefined) {
+      return;
+    }
+
+    this.ensureConstraints();
+    await super.touch();
   }
 }
