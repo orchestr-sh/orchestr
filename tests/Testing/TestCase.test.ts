@@ -109,6 +109,14 @@ class HttpTestCase extends TestCase {
       })
       .middleware(StartSession);
 
+    router
+      .get('/session/errors/named', (req, res) => {
+        req.session().put('errors', { register: { username: ['taken'] } });
+
+        return res.send('ok');
+      })
+      .middleware(StartSession);
+
     router.get('/boom', () => {
       throw new BoomError('kaboom');
     });
@@ -213,6 +221,14 @@ class HttpTestCase extends TestCase {
     response.assertSessionHasErrors('email');
     response.assertSessionHasErrors({ email: ['The email has already been taken.'] });
     response.assertSessionHasErrors((errors: Record<string, string[]>) => errors.email.length === 1);
+  }
+
+  async testAssertSessionHasErrorsSearchesNamedBags() {
+    const response = await this.get('/session/errors/named');
+
+    response.assertSessionHasErrors('username');
+    response.assertSessionHasErrors({ username: ['taken'] });
+    expect(() => response.assertSessionHasNoErrors()).toThrow('unexpected errors');
   }
 
   async testWithoutExceptionHandlingSurfacesTheOriginalError() {

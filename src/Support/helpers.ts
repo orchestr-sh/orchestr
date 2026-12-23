@@ -31,6 +31,7 @@ import { Arr } from '@/Support/Arr';
 import { Collection, collect as createCollection } from '@/Support/Collection';
 import { Once } from '@/Support/Once';
 import { Str } from '@/Support/Str';
+import { ViewErrorBag } from '@/Support/ViewErrorBag';
 import { defaultTranslator } from '@/Translation/Translator';
 
 // Global application instance for helpers
@@ -369,6 +370,34 @@ export function csrf_token(): string {
  */
 export function csrf_field(): string {
   return `<input type="hidden" name="_token" value="${escapeHtml(csrf_token())}" autocomplete="off">`;
+}
+
+/**
+ * The validation errors for the current view - the `$errors` Blade variable
+ * as a callable. Reads the session's flashed error bags (hydrating the
+ * stored plain shape back into a ViewErrorBag) and answers an empty bag
+ * when nothing was flashed, so views never need existence checks.
+ * Laravel: the `errors` view variable from ShareErrorsFromSession
+ */
+export function errors(): ViewErrorBag {
+  const store = activeSession();
+
+  return ViewErrorBag.from(store ? store.get('errors') : undefined);
+}
+
+/**
+ * Read back the flashed old input for repopulating forms, optionally one
+ * dot-notation key with a default.
+ * Laravel: old($key, $default)
+ */
+export function old<T = any>(key?: string | null, defaultValue?: T): T | Record<string, any> {
+  const store = activeSession();
+
+  if (!store) {
+    return key === undefined || key === null ? {} : (defaultValue as T);
+  }
+
+  return store.getOldInput<T>(key ?? null, defaultValue);
 }
 
 /**

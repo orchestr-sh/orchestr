@@ -250,7 +250,7 @@ describe('HTTP authorization', () => {
       const validator = new Validator({ title: 'x' }, { title: Rule.can('update', posts[0]) });
 
       expect(await validator.validate()).toBe(false);
-      expect(validator.errors().title).toEqual(['Only authors may edit posts.']);
+      expect(validator.errors().getMessages().title).toEqual(['Only authors may edit posts.']);
     });
 
     it('passes when the gate says yes', async () => {
@@ -267,7 +267,7 @@ describe('HTTP authorization', () => {
       const validator = new Validator({}, { title: ['required', Rule.can('update', posts[0])] });
 
       expect(await validator.validate()).toBe(false);
-      expect(validator.errors().title).toEqual(['The title field is required.']);
+      expect(validator.errors().getMessages().title).toEqual(['The title field is required.']);
     });
   });
 

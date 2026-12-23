@@ -20,7 +20,7 @@ const rules = {
 
 const v = new Validator(data, rules);
 const ok = await v.validate(); // true/false
-const errs = v.errors(); // { email?: string[], age?: string[] }
+const errs = v.errors(); // MessageBag: errs.get('email'), errs.first(), errs.any()
 ```
 
 ## Rule Builder
@@ -58,7 +58,8 @@ const v = new Validator(
   rules
 );
 await v.validate();
-v.errors(); // { 'users.1.email': ['The users.1.email must be a valid email address.'] }
+v.errors().getMessages(); // { 'users.1.email': ['The users.1.email must be a valid email address.'] }
+v.errors().get('users.*.email'); // wildcard reads across the expanded keys
 ```
 
 - Wildcards also bind inside dependent-field parameters:
@@ -79,8 +80,9 @@ v.errors(); // { 'users.1.email': ['The users.1.email must be a valid email addr
 - `Validator.stopOnFirstFailure()` aborts the whole run at the first
   error of any attribute.
 - `after(callback)` hooks run once every attribute has been checked and
-  can add further errors via `validator.addError(key, message)` - the
-  cross-field equivalent of Laravel's `$validator->errors()->add(...)`.
+  can add further errors through the bag itself, exactly like Laravel:
+  `validator.errors().add(key, message)` (`validator.addError(...)` stays
+  available as the shorthand).
 
 ```ts
 const v = new Validator(data, rules);
@@ -337,8 +339,63 @@ These rules resolve through the container, so they need the
 ## Error Handling
 
 - `validate()` returns `true/false`
-- `errors()` returns a map of field → error messages
+- `errors()` returns a `MessageBag` (`getMessages()` gives the
+  field → messages map)
 - Throw `ValidationException` or handle manually depending on your flow
+
+### MessageBag
+
+The bag stores several messages per key with Laravel's semantics: `add`
+de-duplicates the same key/message pair, keys stay flat (`users.1.email`),
+wildcards answer through matching (`get('items.*.name')` returns a map of
+concrete keys), and `first`/`has`/`hasAny`/`missing`/`all`/`unique`/`keys`/
+`count`/`any`/`isEmpty`/`isNotEmpty` behave as in `Illuminate\Support\MessageBag`.
+Formatting flows through `setFormat()` or per-call formats
+(`first('email', '<li>:message</li>')`, `format(':key: :message')`), and
+`toArray`/`toJson`/`JSON.stringify`/`String(bag)` all serialize to the
+`{ field: [messages] }` object the 422 JSON body carries:
+
+```ts
+const bag = new MessageBag({ email: ['bad email'] });
+bag.add('email', 'also taken');
+bag.first('email'); // 'bad email'
+JSON.stringify(bag); // '{"email":["bad email","also taken"]}'
+```
+
+### ViewErrorBag and named bags
+
+Views see errors as a `ViewErrorBag`: named `MessageBag`s with `default`
+plus anything a FormRequest routes elsewhere. `getBag(name)` answers an
+empty bag for unknown names, `put`/`hasBag`/`getBags` manage the map, and
+`count`/`any`/`first`/`has`/... delegate to the default bag (Laravel's
+`__call` proxy). `ViewErrorBag.from()` hydrates any stored shape (raw
+record, serialized bag map, cloned instance) back into live bags, and
+`toPlain()`/`JSON.stringify` produce the `{ name: { field: [messages] } }`
+map session flashing stores.
+
+```ts
+const errors = new ViewErrorBag().put('register', new MessageBag({ username: ['taken'] }));
+
+errors.first('username'); // '' - the default bag is empty
+errors.getBag('register').first('username'); // 'taken'
+```
+
+- `FormRequest` subclasses set a bag name with `protected errorBag = '...'`
+  or `setErrorBag('...')`; the `ValidationException` carries it
+  (`getErrorBag()`).
+- Web validation failures flash the exception's bag into the session's
+  `errors` ViewErrorBag (merging with other bags already flashed) and the
+  input into `_old_input`, minus `password`-style fields. Both are flash
+  data, so they expire again after the next request.
+- `ShareErrorsFromSession` (run after `StartSession`) shares the hydrated
+  `ViewErrorBag` with every view as `errors`; the `errors()` and `old()`
+  helpers answer the same containers outside views.
+- `@error('email')` / `@error('username', 'register')` and `{{ errors.first(...) }}`
+  read the bag in templates, with wildcard fields (`items.*.name`)
+  supported.
+- JSON/AJAX failures keep the Laravel API shape -
+  `{ "message": "The given data was invalid.", "errors": { field: [messages] } }` -
+  without flashing.
 
 ## Tips
 

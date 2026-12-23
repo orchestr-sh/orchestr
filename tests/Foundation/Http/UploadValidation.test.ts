@@ -48,7 +48,7 @@ describe('upload validation rules', () => {
       }
     );
     expect(failed.fails()).toBe(true);
-    expect(failed.errors().avatar?.join(' ')).toMatch(/must be a file/);
+    expect(failed.errors().getMessages().avatar?.join(' ')).toMatch(/must be a file/);
 
     const notAFile = await validate({ avatar: 'just-a-string' }, { avatar: ['file'] });
     expect(notAFile.fails()).toBe(true);
@@ -68,7 +68,7 @@ describe('upload validation rules', () => {
       }
     );
     expect(doc.fails()).toBe(true);
-    expect(doc.errors().banner?.join(' ')).toMatch(/must be an image/);
+    expect(doc.errors().getMessages().banner?.join(' ')).toMatch(/must be an image/);
   });
 
   it('mimes checks the type detected from the bytes, not the spoofed name', async () => {
@@ -77,7 +77,7 @@ describe('upload validation rules', () => {
 
     const wrong = await validate({ media: upload('photo.png', png(4, 2)) }, { media: ['mimes:jpg,jpeg'] });
     expect(wrong.fails()).toBe(true);
-    expect(wrong.errors().media?.join(' ')).toMatch(/invalid file type/);
+    expect(wrong.errors().getMessages().media?.join(' ')).toMatch(/invalid file type/);
   });
 
   it('mimetypes compares full media types', async () => {
@@ -96,7 +96,7 @@ describe('upload validation rules', () => {
       }
     );
     expect(bad.fails()).toBe(true);
-    expect(bad.errors().doc?.join(' ')).toMatch(/invalid mimetype/);
+    expect(bad.errors().getMessages().doc?.join(' ')).toMatch(/invalid mimetype/);
   });
 
   it('max measures uploads in kilobytes', async () => {
@@ -105,12 +105,12 @@ describe('upload validation rules', () => {
 
     const big = await validate({ attachment: upload('a.bin', Buffer.alloc(4096)) }, { attachment: ['max:1'] });
     expect(big.fails()).toBe(true);
-    expect(big.errors().attachment?.join(' ')).toMatch(/may not be greater than 1 kilobytes/);
+    expect(big.errors().getMessages().attachment?.join(' ')).toMatch(/may not be greater than 1 kilobytes/);
 
     // min and size speak the same file language
     const tiny = await validate({ attachment: upload('a.bin', Buffer.alloc(512)) }, { attachment: ['min:1'] });
     expect(tiny.fails()).toBe(true);
-    expect(tiny.errors().attachment?.join(' ')).toMatch(/at least 1 kilobytes/);
+    expect(tiny.errors().getMessages().attachment?.join(' ')).toMatch(/at least 1 kilobytes/);
   });
 
   it('dimensions reads image headers for width/height limits', async () => {
@@ -129,7 +129,7 @@ describe('upload validation rules', () => {
       }
     );
     expect(tooWide.fails()).toBe(true);
-    expect(tooWide.errors().logo?.join(' ')).toMatch(/invalid image dimensions/);
+    expect(tooWide.errors().getMessages().logo?.join(' ')).toMatch(/invalid image dimensions/);
 
     const wrongSize = await validate(
       { logo: upload('logo.png', png(4, 2), 'image/png') },
@@ -152,7 +152,7 @@ describe('upload validation rules', () => {
       { avatar: [Rule.file(), Rule.imageFile(), Rule.dimensions({ minWidth: 6 })] }
     );
     expect(bad.fails()).toBe(true);
-    expect(bad.errors().avatar?.join(' ')).toMatch(/invalid image dimensions/);
+    expect(bad.errors().getMessages().avatar?.join(' ')).toMatch(/invalid image dimensions/);
   });
 
   it('keeps plain-object file validation working as before', async () => {

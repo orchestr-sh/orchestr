@@ -12,6 +12,7 @@
 
 import type { Request } from '@/Routing/Request';
 import type { Store } from '@/Session/Contracts/Store';
+import { ViewErrorBag } from '@/Support/ViewErrorBag';
 
 /**
  * Everything the client captured from one round trip
@@ -580,13 +581,18 @@ export class TestResponse {
   }
 
   /**
-   * Assert the session's error bag contains the given keys/messages
+   * Assert the session's error bags contain the given keys/messages
    * Laravel: assertSessionHasErrors
    *
    * Accepted shapes: a key name, a record of `field: message | messages`,
-   * or a callback receiving the error bag.
+   * or a callback receiving the (hydrated) default bag's messages. Fields
+   * are looked up across every named bag, and either storage shape works:
+   * a live bag/record flashed in-process or the serialized
+   * `{ name: { field: [...] } }` map restored from the session.
    */
-  assertSessionHasErrors(key: string | Record<string, any> | ((errors: any) => boolean) = {}): this {
+  assertSessionHasErrors(
+    key: string | Record<string, any> | ((errors: Record<string, string[]>) => boolean) = {}
+  ): this {
     const session = this.sessionStore();
     const errors = session.get('errors');
 
@@ -594,29 +600,32 @@ export class TestResponse {
       throw new Error('The session does not contain an error bag (the [errors] key is missing).');
     }
 
+    const bags = ViewErrorBag.from(errors);
+
     if (typeof key === 'function') {
-      if (!key(errors)) {
+      if (!key(bags.messages())) {
         throw new Error('The session error bag did not satisfy the provided callback.');
       }
 
       return this;
     }
 
-    const bag: Record<string, any> = typeof errors === 'object' ? errors : {};
     const pairs: Array<[string, any]> = typeof key === 'string' ? [[key, undefined]] : Object.entries(key);
+    const present = Object.values(bags.getBags()).flatMap((bag) => Object.keys(bag.getMessages()));
 
     for (const [field, messages] of pairs) {
-      if (bag[field] === undefined) {
+      const found = findBagField(bags, field);
+
+      if (found === undefined) {
         throw new Error(
-          `Session is missing expected key [errors.${field}]. ` +
-            `Error keys present: ${Object.keys(bag).join(', ') || 'none'}.`
+          `Session is missing expected key [errors.${field}]. ` + `Error keys present: ${present.join(', ') || 'none'}.`
         );
       }
 
-      if (messages !== undefined && !errorMessagesMatch(bag[field], messages)) {
+      if (messages !== undefined && !errorMessagesMatch(found, messages)) {
         throw new Error(
           `Session error for [${field}] does not contain the expected message(s) ` +
-            `${JSON.stringify(messages)}; found ${JSON.stringify(bag[field])}.`
+            `${JSON.stringify(messages)}; found ${JSON.stringify(found)}.`
         );
       }
     }
@@ -632,8 +641,8 @@ export class TestResponse {
     const session = this.sessionStore();
     const errors = session.get('errors');
 
-    const hasErrors =
-      errors !== undefined && errors !== null && typeof errors === 'object' && Object.keys(errors).length > 0;
+    const bags = ViewErrorBag.from(errors);
+    const hasErrors = errors !== undefined && errors !== null && Object.values(bags.getBags()).some((bag) => bag.any());
 
     if (hasErrors) {
       throw new Error(`The session has an unexpected errors array: ${JSON.stringify(errors)}`);
@@ -823,6 +832,23 @@ function jsonEquals(a: any, b: any): boolean {
   }
 
   return aKeys.every((key) => bKeys.includes(key) && jsonEquals(a[key], b[key]));
+}
+
+/**
+ * Look a field up across the session's error bags, default bag first
+ */
+function findBagField(bags: ViewErrorBag, field: string): string[] | undefined {
+  const names = ['default', ...Object.keys(bags.getBags()).filter((name) => name !== 'default')];
+
+  for (const name of names) {
+    const messages = bags.getBag(name).getMessages()[field];
+
+    if (messages !== undefined) {
+      return messages;
+    }
+  }
+
+  return undefined;
 }
 
 /**

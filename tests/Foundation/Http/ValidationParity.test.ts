@@ -48,26 +48,26 @@ describe('wildcard and nested validation', () => {
     );
 
     expect(v.fails()).toBe(true);
-    expect(Object.keys(v.errors())).toEqual(['users.1.email']);
-    expect(v.errors()['users.1.email'][0]).toContain('valid email');
+    expect(Object.keys(v.errors().getMessages())).toEqual(['users.1.email']);
+    expect(v.errors().getMessages()['users.1.email'][0]).toContain('valid email');
   });
 
   it('fires presence rules for keys missing inside expanded items', async () => {
     const v = await validate({ users: [{}, {}] }, { 'users.*.email': 'required' });
 
-    expect(Object.keys(v.errors()).sort()).toEqual(['users.0.email', 'users.1.email']);
+    expect(Object.keys(v.errors().getMessages()).sort()).toEqual(['users.0.email', 'users.1.email']);
   });
 
   it('expands wildcards over keyed objects too', async () => {
     const v = await validate({ groups: { admin: { name: 123 }, ops: { name: 'ok' } } }, { 'groups.*.name': 'string' });
 
-    expect(Object.keys(v.errors())).toEqual(['groups.admin.name']);
+    expect(Object.keys(v.errors().getMessages())).toEqual(['groups.admin.name']);
   });
 
   it('validates the expanded items themselves with a trailing wildcard', async () => {
     const v = await validate({ users: ['ada', { name: 'bo' }] }, { 'users.*': 'string' });
 
-    expect(Object.keys(v.errors())).toEqual(['users.1']);
+    expect(Object.keys(v.errors().getMessages())).toEqual(['users.1']);
   });
 
   it('builds nested validated data for wildcard attributes', async () => {
@@ -89,7 +89,7 @@ describe('wildcard and nested validation', () => {
 
     await v.validate();
 
-    expect(v.errors()['users.0.email']).toEqual(['email address looks wrong']);
+    expect(v.errors().getMessages()['users.0.email']).toEqual(['email address looks wrong']);
   });
 
   it('skips expansion entirely when the wildcard parent is missing', async () => {
@@ -109,7 +109,7 @@ describe('wildcard and nested validation', () => {
       { 'items.*.cc': 'required_if:items.*.type,card' }
     );
 
-    expect(Object.keys(v.errors())).toEqual(['items.0.cc']);
+    expect(Object.keys(v.errors().getMessages())).toEqual(['items.0.cc']);
   });
 
   it('binds exclude_if wildcard parameters and drops excluded items from validated data', async () => {
@@ -120,7 +120,7 @@ describe('wildcard and nested validation', () => {
 
     // users.0 is excluded (its license would otherwise fail nothing but
     // never lands in validated data), users.2 misses the required license
-    expect(Object.keys(v.errors())).toEqual(['users.2.license']);
+    expect(Object.keys(v.errors().getMessages())).toEqual(['users.2.license']);
     expect(v.validated()).toEqual({ users: [undefined, { license: 'L' }] });
   });
 
@@ -128,7 +128,7 @@ describe('wildcard and nested validation', () => {
     const v = await validate({ type: 'card', cc: '' }, { cc: 'required_if:type,card' });
 
     expect(v.fails()).toBe(true);
-    expect(v.errors().cc[0]).toContain('required');
+    expect(v.errors().getMessages().cc[0]).toContain('required');
   });
 
   it('supports multiple expected values on prohibited_if like required_if', async () => {
@@ -142,7 +142,7 @@ describe('wildcard and nested validation', () => {
   it('sometimes skips missing items of a wildcard list', async () => {
     const v = await validate({ users: [{}, { nickname: 'ab' }] }, { 'users.*.nickname': 'sometimes|string|min:3' });
 
-    expect(Object.keys(v.errors())).toEqual(['users.1.nickname']);
+    expect(Object.keys(v.errors().getMessages())).toEqual(['users.1.nickname']);
   });
 
   it('applies list, required_array_keys and keyed array rules', async () => {
@@ -151,7 +151,7 @@ describe('wildcard and nested validation', () => {
 
     const notList = await validate({ tags: { a: 1 } }, { tags: 'list' });
     expect(notList.fails()).toBe(true);
-    expect(notList.errors().tags[0]).toContain('must be a list');
+    expect(notList.errors().getMessages().tags[0]).toContain('must be a list');
 
     const keysOk = await validate(
       { profile: { name: 'Ada', email: 'a@x.io' } },
@@ -161,7 +161,7 @@ describe('wildcard and nested validation', () => {
 
     const keysMissing = await validate({ profile: { name: 'Ada' } }, { profile: 'required_array_keys:name,email' });
     expect(keysMissing.fails()).toBe(true);
-    expect(keysMissing.errors().profile[0]).toContain('must contain keys: name, email.');
+    expect(keysMissing.errors().getMessages().profile[0]).toContain('must contain keys: name, email.');
 
     const keysNotArray = await validate({ profile: 'nope' }, { profile: 'required_array_keys:name' });
     expect(keysNotArray.fails()).toBe(true);
@@ -189,15 +189,15 @@ describe('bail and stopOnFirstFailure', () => {
     );
 
     // name fails min:3 only; the other fields keep being validated
-    expect(v.errors().name).toHaveLength(1);
-    expect(v.errors().name[0]).toContain('at least 3');
-    expect(v.errors().age).toBeDefined();
+    expect(v.errors().getMessages().name).toHaveLength(1);
+    expect(v.errors().getMessages().name[0]).toContain('at least 3');
+    expect(v.errors().getMessages().age).toBeDefined();
   });
 
   it('without bail every failing rule reports an error', async () => {
     const v = await validate({ name: 'ab' }, { name: 'min:3|starts_with:zz' });
 
-    expect(v.errors().name).toHaveLength(2);
+    expect(v.errors().getMessages().name).toHaveLength(2);
   });
 
   it('stopOnFirstFailure aborts the whole run at the first error', async () => {
@@ -205,8 +205,8 @@ describe('bail and stopOnFirstFailure', () => {
     v.stopOnFirstFailure();
 
     expect(await v.validate()).toBe(false);
-    expect(Object.keys(v.errors())).toEqual(['first']);
-    expect(v.errors().first).toHaveLength(1);
+    expect(Object.keys(v.errors().getMessages())).toEqual(['first']);
+    expect(v.errors().getMessages().first).toHaveLength(1);
   });
 });
 
@@ -221,7 +221,7 @@ describe('after hooks', () => {
     });
 
     expect(await v.validate()).toBe(false);
-    expect(v.errors().coupon).toContain('This coupon has expired.');
+    expect(v.errors().getMessages().coupon).toContain('This coupon has expired.');
   });
 
   it('awaits async hooks and keeps passes clean when they add nothing', async () => {
@@ -253,12 +253,12 @@ describe('custom rule extension', () => {
 
     const failed = await validate({ n: 3 }, { n: 'even' });
     expect(failed.fails()).toBe(true);
-    expect(failed.errors().n).toEqual(['The n is invalid.']);
+    expect(failed.errors().getMessages().n).toEqual(['The n is invalid.']);
 
     // messages map still wins over the extension default
     const messaged = new Validator({ n: 3 }, { n: 'even' }, { 'n.even': 'needs to be even' });
     await messaged.validate();
-    expect(messaged.errors().n).toEqual(['needs to be even']);
+    expect(messaged.errors().getMessages().n).toEqual(['needs to be even']);
   });
 
   it('extend takes parameters and a default message', async () => {
@@ -270,7 +270,7 @@ describe('custom rule extension', () => {
 
     const v = await validate({ name: 'ada' }, { name: 'shouty:ada' });
 
-    expect(v.errors().name).toEqual(['name must be shouted']);
+    expect(v.errors().getMessages().name).toEqual(['name must be shouted']);
   });
 
   it('custom rules skip missing values while extendImplicit runs regardless', async () => {
@@ -298,7 +298,7 @@ describe('custom rule extension', () => {
 
     const v = await validate({}, { name: 'required' });
 
-    expect(v.errors().name).toEqual(['The name field MISSING.']);
+    expect(v.errors().getMessages().name).toEqual(['The name field MISSING.']);
   });
 
   it('Validator.make is a factory for the constructor arguments', () => {
@@ -312,7 +312,7 @@ describe('custom rule extension', () => {
 describe('password rule', () => {
   it('enforces the minimum length by default', async () => {
     const short = await validate({ password: 'abc' }, { password: [Rule.password()] });
-    expect(short.errors().password).toEqual(['The password must be at least 8 characters.']);
+    expect(short.errors().getMessages().password).toEqual(['The password must be at least 8 characters.']);
 
     const ok = await validate({ password: 'longenough' }, { password: [Rule.password()] });
     expect(ok.passes()).toBe(true);
@@ -320,16 +320,16 @@ describe('password rule', () => {
 
   it('applies letters, mixed case, numbers and symbols options', async () => {
     const noLetters = await validate({ pw: '12345678' }, { pw: [Rule.password().min(8).letters()] });
-    expect(noLetters.errors().pw[0]).toContain('must contain letters');
+    expect(noLetters.errors().getMessages().pw[0]).toContain('must contain letters');
 
     const oneCase = await validate({ pw: 'abcdefgh' }, { pw: [Rule.password().mixedCase()] });
-    expect(oneCase.errors().pw[0]).toContain('mixed case');
+    expect(oneCase.errors().getMessages().pw[0]).toContain('mixed case');
 
     const noNumbers = await validate({ pw: 'Abcdefgh' }, { pw: [Rule.password().numbers()] });
-    expect(noNumbers.errors().pw[0]).toContain('must contain numbers');
+    expect(noNumbers.errors().getMessages().pw[0]).toContain('must contain numbers');
 
     const noSymbols = await validate({ pw: 'Abcdefg1' }, { pw: [Rule.password().symbols()] });
-    expect(noSymbols.errors().pw[0]).toContain('must contain symbols');
+    expect(noSymbols.errors().getMessages().pw[0]).toContain('must contain symbols');
 
     const strong = await validate({ pw: 'Abcdefg1!' }, { pw: [Rule.password().symbols().numbers().mixedCase()] });
     expect(strong.passes()).toBe(true);
@@ -337,7 +337,7 @@ describe('password rule', () => {
 
   it('uncompromised rejects locally known leaked passwords without touching the network', async () => {
     const leaked = await validate({ pw: 'password' }, { pw: [Rule.password().uncompromised()] });
-    expect(leaked.errors().pw[0]).toContain('data leak');
+    expect(leaked.errors().getMessages().pw[0]).toContain('data leak');
 
     const safe = await validate({ pw: 'Tr0ub4dor&3' }, { pw: [Rule.password().uncompromised()] });
     expect(safe.passes()).toBe(true);
@@ -345,7 +345,7 @@ describe('password rule', () => {
 
   it('the password string rule applies the defaults', async () => {
     const v = await validate({ pw: 'short' }, { pw: 'password' });
-    expect(v.errors().pw).toEqual(['The pw must be at least 8 characters.']);
+    expect(v.errors().getMessages().pw).toEqual(['The pw must be at least 8 characters.']);
   });
 
   it('password skips missing values; chain required to enforce presence', async () => {
@@ -381,7 +381,7 @@ describe('current_password', () => {
 
     const wrong = await validate({ password: 'nope' }, { password: 'current_password' });
     expect(wrong.fails()).toBe(true);
-    expect(wrong.errors().password).toEqual(['The password does not match the current password.']);
+    expect(wrong.errors().getMessages().password).toEqual(['The password does not match the current password.']);
   });
 
   it('fails when the guard has no authenticated user', async () => {
@@ -390,7 +390,7 @@ describe('current_password', () => {
     const v = await validate({ password: 'secret' }, { password: 'current_password' });
 
     expect(v.fails()).toBe(true);
-    expect(v.errors().password[0]).toContain('does not match');
+    expect(v.errors().getMessages().password[0]).toContain('does not match');
   });
 
   it('accepts the guard name and works through the Rule builder', async () => {
@@ -422,7 +422,7 @@ describe('can rule and the gate', () => {
 
     const denied = await validate({ title: 'x' }, { title: [Rule.required(), Rule.can('publish', false)] });
     expect(denied.fails()).toBe(true);
-    expect(denied.errors().title).toEqual(['The title is invalid.']);
+    expect(denied.errors().getMessages().title).toEqual(['The title is invalid.']);
   });
 
   it('the can string rule passes field values as ability arguments', async () => {
@@ -436,7 +436,7 @@ describe('can rule and the gate', () => {
 
     const denied = await validate({ flag: false, confirm: 1 }, { confirm: 'can:check-flag,flag' });
     expect(denied.fails()).toBe(true);
-    expect(denied.errors().confirm).toEqual(['The confirm is invalid.']);
+    expect(denied.errors().getMessages().confirm).toEqual(['The confirm is invalid.']);
   });
 
   it('surfaces the gate denial message when the ability provides one', async () => {
@@ -447,7 +447,7 @@ describe('can rule and the gate', () => {
 
     const v = await validate({ title: 'x' }, { title: 'can:limited' });
 
-    expect(v.errors().title).toEqual(['Only editors may edit.']);
+    expect(v.errors().getMessages().title).toEqual(['Only editors may edit.']);
   });
 });
 
@@ -471,7 +471,7 @@ describe('Controller.validate and Request.validate', () => {
       expect.unreachable('expected a ValidationException');
     } catch (error) {
       expect(error).toBeInstanceOf(ValidationException);
-      expect((error as ValidationException).errors().email).toBeDefined();
+      expect((error as ValidationException).errors().getMessages().email).toBeDefined();
       expect((error as ValidationException).status).toBe(422);
     }
   });

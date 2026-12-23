@@ -17,6 +17,12 @@ export abstract class FormRequest {
   protected validator?: Validator;
   protected validatedData?: Record<string, any>;
 
+  /**
+   * The view error-bag name validation failures are flashed under
+   * Laravel: FormRequest::$errorBag
+   */
+  protected errorBag: string = 'default';
+
   constructor(request: Request) {
     this.request = request;
   }
@@ -68,6 +74,27 @@ export abstract class FormRequest {
   }
 
   /**
+   * Set the view error-bag name this request's validation failures are
+   * flashed under, so several forms on one page can each read their own
+   * errors (`$errors->getBag('register')`)
+   * Laravel: FormRequest::$errorBag / failedValidation()->errorBag(...)
+   *
+   * @param {string} errorBag
+   * @returns {this}
+   */
+  setErrorBag(errorBag: string): this {
+    this.errorBag = errorBag;
+    return this;
+  }
+
+  /**
+   * The view error-bag name for this request's failures
+   */
+  getErrorBag(): string {
+    return this.errorBag;
+  }
+
+  /**
    * Validate the request
    *
    * @throws {ValidationException} If validation fails
@@ -94,7 +121,7 @@ export abstract class FormRequest {
     const passes = await this.validator.validate();
 
     if (!passes) {
-      throw new ValidationException(this.validator);
+      throw new ValidationException(this.validator, undefined, this.errorBag);
     }
 
     // Store validated data

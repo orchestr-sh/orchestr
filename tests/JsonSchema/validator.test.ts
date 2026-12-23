@@ -10,7 +10,7 @@ async function check(schema: Parameters<typeof JsonSchema.rules>[0], data: Recor
   const validator = new Validator(data, JsonSchema.rules(schema));
   const passes = await validator.validate();
 
-  return { passes, errors: validator.errors(), validated: validator.validated() };
+  return { passes, errors: validator.errors().getMessages(), validated: validator.validated() };
 }
 
 describe('JsonSchema derived validation rules', () => {

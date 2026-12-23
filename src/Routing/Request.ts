@@ -415,6 +415,16 @@ export class Request {
   }
 
   /**
+   * Get an item from the flashed old input - the previous request's input
+   * (validation failures flash it before redirecting back), or the whole
+   * record when no key is given
+   * Laravel: $request->old($key, $default)
+   */
+  old<T = any>(key: string | null = null, defaultValue?: T): T | Record<string, any> {
+    return this.session().getOldInput<T>(key, defaultValue);
+  }
+
+  /**
    * Get a value from query, body or uploaded files
    * Laravel: $request->get('name')
    */
