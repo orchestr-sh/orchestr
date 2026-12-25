@@ -45,4 +45,32 @@ describe('markdownToHtml', () => {
   it('escapes html in the source', () => {
     expect(markdownToHtml('<script>alert(1)</script>')).toBe('<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>');
   });
+
+  // Regression tests for the private disclosure of 2026-12-24 (CWE-835 / CWE-1333):
+  // the paragraph fallback must always consume its first line, and the heading
+  // expression must not backtrack over blank runs.
+  it('renders block-lookalike lines as paragraph text instead of spinning', () => {
+    expect(markdownToHtml('a\n```c++')).toBe('<p>a</p>\n<p>```c++</p>');
+    expect(markdownToHtml('```js title')).toBe('<p>```js title</p>');
+    expect(markdownToHtml('> ```c++')).toBe('<blockquote><p>```c++</p></blockquote>');
+    expect(markdownToHtml('# a\u2028x')).toBe('<p># a\u2028x</p>');
+    expect(markdownToHtml('# a\u2029x')).toBe('<p># a\u2029x</p>');
+  });
+
+  it('renders every paragraph line, so repeated stall lines terminate', () => {
+    expect(markdownToHtml('```c++\n'.repeat(1000))).toBe('<p>```c++</p>\n'.repeat(999) + '<p>```c++</p>');
+  });
+
+  it('parses a heading line with a long blank run without exponential cost', () => {
+    const line = '# a' + ' '.repeat(4000) + 'x';
+    expect(markdownToHtml(line)).toBe(`<h1>${line.slice(2)}</h1>`);
+  });
+
+  it('keeps heading text semantics for hash runs and blanks', () => {
+    expect(markdownToHtml('## foo ###')).toBe('<h2>foo</h2>');
+    expect(markdownToHtml('## foo # bar')).toBe('<h2>foo # bar</h2>');
+    expect(markdownToHtml('## ###')).toBe('<h2></h2>');
+    expect(markdownToHtml('#')).toBe('<p>#</p>');
+    expect(markdownToHtml('####### seven')).toBe('<p>####### seven</p>');
+  });
 });

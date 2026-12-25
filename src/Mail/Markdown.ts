@@ -81,8 +81,10 @@ export function markdownToHtml(source: string): string {
       continue;
     }
 
-    // ATX heading
-    const heading = line.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/u);
+    // ATX heading. The heading text is empty or ends in a non-blank character
+    // that is not inside a run of "#", so only such ends are tried; the previous
+    // expression backtracked over blank runs in cubic time (ReDoS, CWE-1333).
+    const heading = line.match(/^(#{1,6})\s+(?!\s)((?:.*?(?:[^\s#]|#(?!#)))??)\s*(?:#+\s*)?$/u);
 
     if (heading) {
       const level = heading[1].length;
@@ -128,17 +130,21 @@ export function markdownToHtml(source: string): string {
       continue;
     }
 
-    // Paragraph: consecutive non-blank lines that open no other block
+    // Paragraph: consecutive non-blank lines that open no other block.
+    // The first line has been refused by every block rule above, so it is
+    // always consumed here. Without this, a line that only looks like a block
+    // start ("```c++") is never consumed and the outer loop spins forever
+    // (infinite loop, CWE-835).
     const paragraph: string[] = [];
 
-    while (
+    do {
+      paragraph.push(lines[index]);
+      index++;
+    } while (
       index < lines.length &&
       !isBlank(lines[index]) &&
       !/^(?:#{1,6}\s|```|>|\s*(?:-{3,}|\*{3,}|_{3,})\s*$|\s*[-*+]\s+|\s*\d+[.)]\s+)/u.test(lines[index])
-    ) {
-      paragraph.push(lines[index]);
-      index++;
-    }
+    );
 
     html.push(`<p>${paragraph.map((each) => renderInline(each)).join('<br>')}</p>`);
   }
