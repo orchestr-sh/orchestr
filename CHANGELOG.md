@@ -1,3 +1,5 @@
+## [1.12.49](https://github.com/orchestr-sh/orchestr/compare/v1.12.48...v1.12.49) (2027-01-01)
+
 ## [1.12.48](https://github.com/orchestr-sh/orchestr/compare/v1.12.47...v1.12.48) (2026-12-26)
 
 ### Bug Fixes
